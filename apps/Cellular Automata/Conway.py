@@ -427,10 +427,9 @@ class MainWindow(LabWindow):
         self.resize(1000, 720)
         self.setMinimumSize(1000, 720)
 
-        # 与 Lindenmayer 的画布标准一致：600+ 方格铺满正方形画布、每格 1 px
-        self.grid_width = 640
-        self.grid_height = 640
-        self.cell_size = 1
+        self.grid_width = 400
+        self.grid_height = 400
+        self.cell_size = 2
         self.fps = 30
         self.automaton = LifeAutomaton(self.grid_width, self.grid_height)
 
@@ -638,9 +637,12 @@ class MainWindow(LabWindow):
         color_row.setSpacing(6)
         color_row.addWidget(QLabel("颜色"))
         self.alive_btn = ColorButton(self.canvas.alive_color)
+        # 与 Lindenmayer 的色块标准一致：18×18
+        self.alive_btn.setFixedSize(18, 18)
         self.alive_btn.colorChanged.connect(self.on_alive_color)
         color_row.addWidget(self.alive_btn)
         self.dead_btn = ColorButton(self.canvas.dead_color)
+        self.dead_btn.setFixedSize(18, 18)
         self.dead_btn.colorChanged.connect(self.on_dead_color)
         color_row.addWidget(self.dead_btn)
         color_row.addStretch()
