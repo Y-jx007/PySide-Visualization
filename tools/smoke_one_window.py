@@ -74,7 +74,12 @@ def main():
         return 5
     window.close()
     app.processEvents()
-    return 0
+    # This helper hosts the window in-process.  Qt/Python 3.14 can abort
+    # during interpreter teardown after a QThread or a large pixmap has been
+    # destroyed; the app itself handles that in its __main__ entry point.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 if __name__ == "__main__":
