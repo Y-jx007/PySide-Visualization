@@ -1151,16 +1151,6 @@ class LyapunovFractalApp(QMainWindow):
         self.progress_bar.setVisible(False)
         layout.addWidget(self.progress_bar)
 
-        action_row = QHBoxLayout()
-        action_row.setSpacing(6)
-        self.calculate_btn = QPushButton("Lyapunov 分形")
-        self.calculate_btn.clicked.connect(self.calculate_fractal)
-        self.calculate_bifurcation_btn = QPushButton("分叉图")
-        self.calculate_bifurcation_btn.clicked.connect(self.calculate_bifurcation)
-        action_row.addWidget(self.calculate_btn, 1)
-        action_row.addWidget(self.calculate_bifurcation_btn, 1)
-        layout.addLayout(action_row)
-
         self.info_label = QLabel("准备就绪")
         self.info_label.setWordWrap(True)
         self.info_label.setMaximumHeight(32)
@@ -1197,7 +1187,15 @@ class LyapunovFractalApp(QMainWindow):
         self.tab_widget.addTab(bifurcation_tab, "分叉图")
 
         layout.addWidget(self.tab_widget)
+        self.tab_widget.currentChanged.connect(self.on_tab_changed)
         return panel
+
+    def on_tab_changed(self, index):
+        """Tabs are the action: switching to a view recalculates it."""
+        if index == 0:
+            self.calculate_fractal()
+        else:
+            self.calculate_bifurcation()
 
     # ---- 事件处理 ----
     def select_function(self, name):
@@ -1314,7 +1312,6 @@ class LyapunovFractalApp(QMainWindow):
             QMessageBox.warning(self, "错误", "请输入有效的数值")
             return
 
-        self.calculate_btn.setEnabled(False)
         self.progress_bar.setVisible(True)
         self.progress_bar.setValue(0)
         custom = self.custom_handler if self.current_map == "自定义映射" else None
@@ -1512,7 +1509,6 @@ class LyapunovFractalApp(QMainWindow):
         except ValueError:
             QMessageBox.warning(self, "错误", "请输入有效的数值")
             return
-        self.calculate_bifurcation_btn.setEnabled(False)
         if not self._bif_zoom_in_progress:
             self._bif_x_range = (0.0, 1.0)
             self._bif_history.clear()
@@ -1586,7 +1582,6 @@ class LyapunovFractalApp(QMainWindow):
         self.info_label.setText(f"分叉图计算完成 - 函数: {self.current_map}")
 
     def reset_fractal_ui(self):
-        self.calculate_btn.setEnabled(True)
         self.progress_bar.setVisible(False)
         self.progress_bar.setValue(0)
 
@@ -1603,7 +1598,7 @@ class LyapunovFractalApp(QMainWindow):
         super().closeEvent(event)
 
     def reset_bifurcation_ui(self):
-        self.calculate_bifurcation_btn.setEnabled(True)
+        pass
 
 
 if __name__ == "__main__":
