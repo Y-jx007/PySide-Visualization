@@ -960,8 +960,8 @@ class LyapunovFractalApp(QMainWindow):
         self.x_range = (2.5, 4.0)
         self.y_range = (2.5, 4.0)
         self.sequence = "AB"
-        self.iterations = 600
-        self.skip_iterations = 200
+        self.iterations = 300
+        self.skip_iterations = 100
         self.bifurcation_range = (2.5, 4.0)
         self.use_cpu_parallel = True
         self.map_functions = {
