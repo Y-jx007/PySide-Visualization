@@ -808,40 +808,48 @@ class BifurcationWidget(QWidget):
         event.accept()
 
     def render_bifurcation_image(self):
-        image = QImage(self.size(), QImage.Format_RGB32)
-        image.fill(QColor(255, 255, 255))
-        painter = QPainter(image)
-        painter.setRenderHint(QPainter.Antialiasing, False)
         width, height = self.width(), self.height()
         margin = 40
         self._plot_rect = QRectF(margin, margin, width - 2 * margin, height - 2 * margin)
+        rgb = np.full((height, width, 3), 255, dtype=np.uint8)
+        if self.bifurcation_data:
+            r_min, r_max = self._r_range
+            x_min, x_max = self._x_range
+            if r_max <= r_min:
+                r_max = r_min + 1e-9
+            if x_max <= x_min:
+                x_max = x_min + 1e-9
+            plot_w = self._plot_rect.width()
+            plot_h = self._plot_rect.height()
+            r_parts = []
+            x_parts = []
+            for r, x_vals in self.bifurcation_data:
+                if not (r_min <= r <= r_max):
+                    continue
+                arr = np.asarray(x_vals, dtype=np.float64)
+                arr = arr[(arr >= x_min) & (arr <= x_max)]
+                if arr.size:
+                    r_parts.append(np.full(arr.size, float(r), dtype=np.float64))
+                    x_parts.append(arr)
+            if r_parts:
+                rs = np.concatenate(r_parts)
+                xs = np.concatenate(x_parts)
+                cols = (margin + (rs - r_min) / (r_max - r_min) * plot_w).astype(np.int32)
+                rows = (margin + (x_max - xs) / (x_max - x_min) * plot_h).astype(np.int32)
+                good = ((cols >= 0) & (cols < width) & (rows >= 0) & (rows < height))
+                if good.any():
+                    flat = rows[good] * width + cols[good]
+                    hit = np.bincount(flat, minlength=width * height)
+                    occupied = (hit.reshape(height, width) > 0)
+                    rgb[occupied] = 0
+        image = QImage(rgb.data, width, height, width * 3, QImage.Format_RGB888).copy()
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.Antialiasing, False)
         painter.setPen(QPen(QColor(0, 0, 0), 1))
         painter.drawLine(margin, height - margin, width - margin, height - margin)
         painter.drawLine(margin, margin, margin, height - margin)
         painter.drawText(margin // 2, height // 2, "x")
         painter.drawText(width // 2, height - margin // 2, "r")
-        if not self.bifurcation_data:
-            painter.end()
-            return image
-        r_min, r_max = self._r_range
-        x_min, x_max = self._x_range
-        if r_max <= r_min:
-            r_max = r_min + 1e-9
-        if x_max <= x_min:
-            x_max = x_min + 1e-9
-        plot_w = self._plot_rect.width()
-        plot_h = self._plot_rect.height()
-        painter.setPen(QPen(QColor(0, 0, 0), 1))
-        for r, x_vals in self.bifurcation_data:
-            if not (r_min <= r <= r_max):
-                continue
-            screen_r = int(margin + (r - r_min) / (r_max - r_min) * plot_w)
-            for x in x_vals:
-                if not (x_min <= x <= x_max):
-                    continue
-                screen_y = int(margin + (x_max - x) / (x_max - x_min) * plot_h)
-                if 0 <= screen_r < width and 0 <= screen_y < height:
-                    painter.drawPoint(screen_r, screen_y)
         painter.end()
         return image
 
@@ -979,6 +987,10 @@ class LyapunovFractalApp(QMainWindow):
         self._bif_x_range = (0.0, 1.0)
         self._bif_home_r = (2.5, 4.0)
         self._bif_home_x = (0.0, 1.0)
+        self._fractal_cache_key = None
+        self._bif_cache_key = None
+        self._pending_fractal_key = None
+        self._pending_bif_key = None
         try:
             MayTaichiBackend.warm_up()
         except Exception as exc:
@@ -1303,7 +1315,17 @@ class LyapunovFractalApp(QMainWindow):
             y_max = float(self.y_max_edit.text())
             self.x_range = (x_min, x_max)
             self.y_range = (y_min, y_max)
+            key = (
+                self.current_map, seq, int(self.iterations), int(self.skip_iterations),
+                float(x_min), float(x_max), float(y_min), float(y_max),
+            )
+            if (key == self._fractal_cache_key
+                    and self.fractal_widget.fractal_data is not None):
+                self.tab_widget.setCurrentIndex(0)
+                self.info_label.setText("Lyapunov 分形：参数未变，使用缓存")
+                return
             self.fractal_widget.set_ranges(self.x_range, self.y_range)
+            self._pending_fractal_key = key
             if not self._zoom_in_progress:
                 self._view_history.clear()
                 self._home_x_range = self.x_range
@@ -1515,7 +1537,18 @@ class LyapunovFractalApp(QMainWindow):
             self._bif_home_r = (r_min, r_max)
             self._bif_home_x = self._bif_x_range
         self._bif_r_range = (r_min, r_max)
+        key = (
+            self.current_map, int(self.iterations_spin.value()),
+            int(self.skip_spin.value()), float(r_min), float(r_max),
+            tuple(float(v) for v in self._bif_x_range),
+        )
+        if (key == self._bif_cache_key
+                and self.bifurcation_widget.bifurcation_data is not None):
+            self.tab_widget.setCurrentIndex(1)
+            self.info_label.setText("分叉图：参数未变，使用缓存")
+            return
         self.bifurcation_widget.set_ranges((r_min, r_max), self._bif_x_range)
+        self._pending_bif_key = key
         self.info_label.setText(f"正在计算分叉图 - 函数: {self.current_map}")
 
         custom = self.custom_handler if self.current_map == "自定义映射" else None
@@ -1572,12 +1605,14 @@ class LyapunovFractalApp(QMainWindow):
     def display_fractal(self, data):
         self.reset_fractal_ui()
         self.fractal_widget.set_fractal_data(data)
+        self._fractal_cache_key = self._pending_fractal_key
         self.tab_widget.setCurrentIndex(0)
         self.info_label.setText(f"Lyapunov分形计算完成 - 大小: {self.width}x{self.height}")
 
     def display_bifurcation(self, data):
         self.reset_bifurcation_ui()
         self.bifurcation_widget.set_bifurcation_data(data)
+        self._bif_cache_key = self._pending_bif_key
         self.tab_widget.setCurrentIndex(1)
         self.info_label.setText(f"分叉图计算完成 - 函数: {self.current_map}")
 
