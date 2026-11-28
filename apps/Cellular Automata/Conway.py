@@ -85,6 +85,9 @@ def presets_for(category: str | None = None):
 class LifeAutomaton:
     """稠密 numpy 网格上的生命游戏，边界环绕。"""
 
+    STABLE_AGE = 12      # 连续存活这么多代 → 视为“稳定”
+    DIE_FADE = 6         # 死亡后保留这么多代“衰亡”色
+
     def __init__(self, width, height):
         self.width = width
         self.height = height
@@ -92,16 +95,27 @@ class LifeAutomaton:
         self.generation = 0
         self.trail = np.zeros((height, width), dtype=np.float32)
         self.trail_decay = 0.90
+        # 连续存活代数（存活细胞）与死亡后经过的代数（255 = 长期死亡/从未活）
+        self.age = np.zeros((height, width), dtype=np.uint16)
+        self.dead_age = np.full((height, width), 255, dtype=np.uint8)
 
     # ---------- 状态操作 ----------
     def clear(self):
         self.grid[:] = False
         self.trail[:] = 0.0
+        self.age[:] = 0
+        self.dead_age[:] = 255
         self.generation = 0
 
     def set_cell(self, x, y, state):
         if 0 <= x < self.width and 0 <= y < self.height:
             self.grid[y, x] = bool(state)
+            if state:
+                self.age[y, x] = 0
+                self.dead_age[y, x] = 0
+            else:
+                self.age[y, x] = 0
+                self.dead_age[y, x] = 255
 
     def get_cell(self, x, y):
         if 0 <= x < self.width and 0 <= y < self.height:
@@ -110,13 +124,15 @@ class LifeAutomaton:
 
     def toggle_cell(self, x, y):
         if 0 <= x < self.width and 0 <= y < self.height:
-            self.grid[y, x] = not self.grid[y, x]
+            self.set_cell(x, y, not self.grid[y, x])
 
     def resize(self, width, height):
         self.width = width
         self.height = height
         self.grid = np.zeros((height, width), dtype=bool)
         self.trail = np.zeros((height, width), dtype=np.float32)
+        self.age = np.zeros((height, width), dtype=np.uint16)
+        self.dead_age = np.full((height, width), 255, dtype=np.uint8)
         self.generation = 0
 
     def randomize(self, density=0.28, margin=0):
@@ -126,6 +142,9 @@ class LifeAutomaton:
         mask[margin:h - margin, margin:w - margin] = True
         self.grid[:] = rnd & mask
         self.trail[self.grid] = 1.0
+        self.age[:] = 0
+        self.dead_age[:] = 255
+        self.dead_age[self.grid] = 0
         self.generation = 0
 
     def place_pattern(self, rows, cx, cy):
@@ -142,6 +161,8 @@ class LifeAutomaton:
                 x, y = x0 + i, y0 + j
                 if 0 <= x < self.width and 0 <= y < self.height:
                     self.grid[y, x] = True
+                    self.age[y, x] = 0
+                    self.dead_age[y, x] = 0
                     count += 1
         self.trail[self.grid] = 1.0
         return count
@@ -165,6 +186,25 @@ class LifeAutomaton:
         self.generation += 1
         self.trail *= self.trail_decay
         self.trail[self.grid] = 1.0
+
+        # 存活代数：新生的从 1 开始；死亡后清 0 并开始累计 dead_age
+        self.age[self.grid] += 1
+        self.age[~self.grid] = 0
+        self.dead_age[self.grid] = 0
+        dead = ~self.grid
+        self.dead_age[dead] = np.minimum(
+            self.dead_age[dead].astype(np.uint16) + 1, 255).astype(np.uint8)
+
+    def classify(self):
+        """按年龄把细胞分成 稳定 / 活跃 / 衰亡 三类掩码。"""
+        stable = self.grid & (self.age >= self.STABLE_AGE)
+        active = self.grid & (self.age < self.STABLE_AGE)
+        dying = (~self.grid) & (self.dead_age <= self.DIE_FADE)
+        return stable, active, dying
+
+    def count_states(self):
+        stable, active, dying = self.classify()
+        return int(stable.sum()), int(active.sum()), int(dying.sum())
 
     @property
     def population(self):
@@ -190,9 +230,14 @@ class LifeCanvas(ArrayCanvas):
         self.alive_color = QColor(0, 128, 255)
         self.dead_color = QColor(248, 248, 248)
         self.grid_color = QColor(210, 210, 210)
+        # 状态着色：新生/活跃 暖橙，长期存活 = 用户选的存活色，刚死亡 暗陶土色渐隐
+        self.active_color = QColor(255, 138, 60)
+        self.dying_color = QColor(181, 118, 90)
+        self.color_mode = "mono"          # mono | trail | state
         self.show_grid = True
         self.show_trail = False
         self._lut = None
+        self._state_luts_cache = None
         self._update_size()
 
     # ---------- 尺寸与图像 ----------
@@ -204,6 +249,7 @@ class LifeCanvas(ArrayCanvas):
         self.alive_color = alive
         self.dead_color = dead
         self._lut = None
+        self._state_luts_cache = None
         self.invalidate()
 
     def _build_lut(self):
@@ -218,6 +264,8 @@ class LifeCanvas(ArrayCanvas):
         self._lut = lut
 
     def _render_image(self):
+        if self.color_mode == "state":
+            return self._render_state()
         if self._lut is None:
             self._build_lut()
         if self.show_trail:
@@ -225,6 +273,55 @@ class LifeCanvas(ArrayCanvas):
         else:
             idx = np.where(self.automaton.grid, 255, 0).astype(np.uint8)
         return self._lut[idx]
+
+    def set_paint_mode(self, mode):
+        self.color_mode = mode
+        self.show_trail = mode == "trail"
+        self.invalidate()
+
+    def _state_luts(self):
+        """稳定/活跃按年龄、衰亡按死亡代数的颜色查表（颜色变化时重建）。"""
+        if self._state_luts_cache is not None:
+            return self._state_luts_cache
+        n = self.automaton.STABLE_AGE
+        active = np.array([self.active_color.red(), self.active_color.green(),
+                           self.active_color.blue()], dtype=np.float32)
+        stable = np.array([self.alive_color.red(), self.alive_color.green(),
+                           self.alive_color.blue()], dtype=np.float32)
+        dead = np.array([self.dead_color.red(), self.dead_color.green(),
+                         self.dead_color.blue()], dtype=np.float32)
+        dying = np.array([self.dying_color.red(), self.dying_color.green(),
+                          self.dying_color.blue()], dtype=np.float32)
+
+        t = np.linspace(0.0, 1.0, n + 1, dtype=np.float32)[:, None]
+        alive_lut = (active + (stable - active) * t).astype(np.uint8)
+        f = np.linspace(1.0, 0.0, self.automaton.DIE_FADE, dtype=np.float32)[:, None]
+        dying_lut = (dead + (dying - dead) * f).astype(np.uint8)
+        self._state_luts_cache = (alive_lut, dying_lut)
+        return self._state_luts_cache
+
+    def _render_state(self):
+        """稳定（老细胞，存活色）/ 活跃（新生，暖橙）/ 衰亡（刚死，渐隐）。"""
+        a = self.automaton
+        h, w = a.grid.shape
+        alive_lut, dying_lut = self._state_luts()
+        dead = np.array([self.dead_color.red(), self.dead_color.green(),
+                         self.dead_color.blue()], dtype=np.uint8)
+
+        img = np.empty((h, w, 3), dtype=np.uint8)
+        img[...] = dead
+
+        dying_mask = (~a.grid) & (a.dead_age <= a.DIE_FADE) & (a.dead_age > 0)
+        if dying_mask.any():
+            idx = np.clip(a.dead_age[dying_mask].astype(np.int32) - 1,
+                          0, a.DIE_FADE - 1)
+            img[dying_mask] = dying_lut[idx]
+
+        alive_mask = a.grid
+        if alive_mask.any():
+            idx = np.minimum(a.age[alive_mask], a.STABLE_AGE)
+            img[alive_mask] = alive_lut[idx]
+        return img
 
     def paint_overlay(self, painter, rect):
         if self.show_grid and self.cell_size >= 6:
@@ -382,8 +479,8 @@ class MainWindow(LabWindow):
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll_area.setStyleSheet(
-            "QScrollArea { border: none; background: #ffffff; }"
-            "QScrollArea > QWidget > QWidget { background: #ffffff; }"
+            "QScrollArea { border: none; background-color: #ffffff; }"
+            "QScrollArea > QWidget > QWidget { background-color: #ffffff; }"
         )
         self.scroll_area.setWidget(self.canvas)
         root.addWidget(self.scroll_area)
@@ -393,8 +490,11 @@ class MainWindow(LabWindow):
         self.statusBar().addWidget(self.lbl_status, 1)
         self.lbl_generation = QLabel("代数 0")
         self.lbl_population = QLabel("存活 0")
+        self.lbl_states = QLabel("稳定 0 · 活跃 0 · 衰亡 0")
+        self.lbl_states.setVisible(False)
         self.lbl_fps = QLabel("帧率 –")
-        for lbl in (self.lbl_generation, self.lbl_population, self.lbl_fps):
+        for lbl in (self.lbl_generation, self.lbl_population, self.lbl_states,
+                    self.lbl_fps):
             self.statusBar().addPermanentWidget(lbl)
         QTimer.singleShot(0, self._center_canvas)
 
@@ -515,10 +615,21 @@ class MainWindow(LabWindow):
         self.grid_check.toggled.connect(self.toggle_grid)
         vbox.addWidget(self.grid_check)
 
-        self.trail_check = QCheckBox("残影轨迹")
-        self.trail_check.setChecked(False)
-        self.trail_check.toggled.connect(self.toggle_trail)
-        vbox.addWidget(self.trail_check)
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(6)
+        mode_row.addWidget(QLabel("着色"))
+        self.paint_combo = QComboBox()
+        self.paint_combo.addItems(["单色", "残影轨迹", "状态：稳定/活跃/衰亡"])
+        self.paint_combo.currentIndexChanged.connect(self.on_paint_mode)
+        mode_row.addWidget(self.paint_combo, 1)
+        vbox.addLayout(mode_row)
+
+        self.legend_label = QLabel()
+        self.legend_label.setTextFormat(Qt.RichText)
+        self.legend_label.setStyleSheet("font-size: 11px; color: #6b6b66;")
+        self.legend_label.setVisible(False)
+        vbox.addWidget(self.legend_label)
+        self._update_legend()
 
         color_row = QHBoxLayout()
         color_row.setSpacing(6)
@@ -637,14 +748,29 @@ class MainWindow(LabWindow):
         self.canvas.show_grid = bool(checked)
         self.canvas.invalidate()
 
-    def toggle_trail(self, checked):
-        self.canvas.show_trail = bool(checked)
-        if not checked:
+    def on_paint_mode(self, index):
+        mode = ("mono", "trail", "state")[index]
+        if mode != "trail":
             self.automaton.trail[:] = 0.0
-        self.canvas.invalidate()
+        self.canvas.set_paint_mode(mode)
+        self.legend_label.setVisible(mode == "state")
+        self.lbl_states.setVisible(mode == "state")
+        self._update_legend()
+        self.update_stats()
+
+    def _update_legend(self):
+        alive = self.canvas.alive_color.name()
+        active = self.canvas.active_color.name()
+        dying = self.canvas.dying_color.name()
+        self.legend_label.setText(
+            f'<span style="color:{active}">■</span> 活跃（新生）&nbsp;'
+            f'<span style="color:{alive}">■</span> 稳定（≥'
+            f'{self.automaton.STABLE_AGE} 代）&nbsp;'
+            f'<span style="color:{dying}">■</span> 衰亡（刚死亡）')
 
     def on_alive_color(self, color):
         self.canvas.set_colors(color, self.canvas.dead_color)
+        self._update_legend()
 
     def on_dead_color(self, color):
         self.canvas.set_colors(self.canvas.alive_color, color)
@@ -667,8 +793,12 @@ class MainWindow(LabWindow):
         vbar.setValue(vbar.value() - dy)
 
     def update_stats(self):
-        self.lbl_generation.setText(f"{self.automaton.generation:,}")
-        self.lbl_population.setText(f"{self.automaton.population:,}")
+        self.lbl_generation.setText(f"代数 {self.automaton.generation:,}")
+        self.lbl_population.setText(f"存活 {self.automaton.population:,}")
+        if self.canvas.color_mode == "state":
+            stable, active, dying = self.automaton.count_states()
+            self.lbl_states.setText(
+                f"稳定 {stable:,} · 活跃 {active:,} · 衰亡 {dying:,}")
 
     def closeEvent(self, event):
         self.timer.stop()
