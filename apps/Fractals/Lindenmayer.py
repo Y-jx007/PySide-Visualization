@@ -328,6 +328,14 @@ class LSystemWidget(QWidget):
         if self.path.shape[0] > 0:
             self._update_transform()
 
+    def showEvent(self, event):
+        # The QSplitter/SquareContainer layout settles after the first paint.
+        super().showEvent(event)
+        self._pixmap = None
+        if self.path.shape[0] > 0:
+            self._update_transform()
+            self.update()
+
 # ========== 主窗口 ==========
 class LSystemWindow(QMainWindow):
     def __init__(self):
@@ -383,7 +391,7 @@ class LSystemWindow(QMainWindow):
         self.iterations_spin = QSpinBox()
         self.iterations_spin.setRange(1, 12)
         self.iterations_spin.setValue(4)
-        self.iterations_spin.setFixedWidth(62)
+        self.iterations_spin.setFixedWidth(78)
         grid.addWidget(QLabel("迭代"), 1, 0)
         grid.addWidget(self.iterations_spin, 1, 1)
 
@@ -392,14 +400,14 @@ class LSystemWindow(QMainWindow):
         self.angle_spin.setValue(25)
         self.angle_spin.setSuffix("°")
         self.angle_spin.setDecimals(1)
-        self.angle_spin.setFixedWidth(72)
+        self.angle_spin.setFixedWidth(86)
         grid.addWidget(QLabel("转角"), 1, 2)
         grid.addWidget(self.angle_spin, 1, 3)
 
         self.distance_spin = QDoubleSpinBox()
         self.distance_spin.setRange(1, 50)
         self.distance_spin.setValue(10)
-        self.distance_spin.setFixedWidth(62)
+        self.distance_spin.setFixedWidth(78)
         grid.addWidget(QLabel("步长"), 2, 0)
         grid.addWidget(self.distance_spin, 2, 1)
 
@@ -408,13 +416,13 @@ class LSystemWindow(QMainWindow):
         color_row.setContentsMargins(0, 0, 0, 0)
         color_row.setSpacing(6)
         self.start_color_btn = ColorButton(self.canvas.start_color)
-        self.start_color_btn.setFixedSize(22, 22)
+        self.start_color_btn.setFixedSize(18, 18)
         self.start_color_btn.colorChanged.connect(self.on_start_color_changed)
         self.end_color_btn = ColorButton(self.canvas.end_color)
-        self.end_color_btn.setFixedSize(22, 22)
+        self.end_color_btn.setFixedSize(18, 18)
         self.end_color_btn.colorChanged.connect(self.on_end_color_changed)
         self.bg_color_btn = ColorButton(self.canvas.bg_color)
-        self.bg_color_btn.setFixedSize(22, 22)
+        self.bg_color_btn.setFixedSize(18, 18)
         self.bg_color_btn.colorChanged.connect(self.on_bg_color_changed)
         color_row.addWidget(self.start_color_btn)
         color_row.addWidget(QLabel("→"))
