@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout,
                                QComboBox, QSpinBox,
                                QGroupBox, QMessageBox, QTabWidget,
                                QGridLayout, QProgressBar, QDialog, QDialogButtonBox)
-from PySide6.QtCore import QThread, Signal, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QThread, Signal, QRectF, QSize, Qt
 from PySide6.QtGui import QPainter, QPen, QColor, QImage
 import time
 from numba import jit, prange
@@ -991,18 +991,6 @@ class LyapunovFractalApp(QMainWindow):
         self._bif_cache_key = None
         self._pending_fractal_key = None
         self._pending_bif_key = None
-        self._fractal_preview_mode = False
-        self._bif_preview_mode = False
-        self._refining = False
-        self._bif_refining = False
-        self._fractal_refine_timer = QTimer(self)
-        self._fractal_refine_timer.setSingleShot(True)
-        self._fractal_refine_timer.setInterval(320)
-        self._fractal_refine_timer.timeout.connect(self.refine_fractal_zoom)
-        self._bif_refine_timer = QTimer(self)
-        self._bif_refine_timer.setSingleShot(True)
-        self._bif_refine_timer.setInterval(320)
-        self._bif_refine_timer.timeout.connect(self.refine_bifurcation_zoom)
         try:
             MayTaichiBackend.warm_up()
         except Exception as exc:
@@ -1317,7 +1305,6 @@ class LyapunovFractalApp(QMainWindow):
         if not seq or any(c not in 'AB' for c in seq):
             QMessageBox.warning(self, "错误", "序列只能包含字母A和B")
             return
-        preview = bool(self._zoom_in_progress)
         try:
             self.sequence = seq
             self.iterations = self.iterations_spin.value()
@@ -1332,26 +1319,24 @@ class LyapunovFractalApp(QMainWindow):
                 self.current_map, seq, int(self.iterations), int(self.skip_iterations),
                 float(x_min), float(x_max), float(y_min), float(y_max),
             )
-            if (not preview and key == self._fractal_cache_key
+            if (key == self._fractal_cache_key
                     and self.fractal_widget.fractal_data is not None):
                 self.tab_widget.setCurrentIndex(0)
                 self.info_label.setText("Lyapunov 分形：参数未变，使用缓存")
                 return
             self.fractal_widget.set_ranges(self.x_range, self.y_range)
             self._pending_fractal_key = key
-            self._fractal_preview_mode = preview
             if not self._zoom_in_progress:
-                if not self._refining:
-                    self._view_history.clear()
-                    self._home_x_range = self.x_range
-                    self._home_y_range = self.y_range
+                self._view_history.clear()
+                self._home_x_range = self.x_range
+                self._home_y_range = self.y_range
         except ValueError:
             QMessageBox.warning(self, "错误", "请输入有效的数值")
             return
 
-        render_size = 320 if preview else self.width
-        iterations = min(self.iterations, 160) if preview else self.iterations
-        skip_iterations = min(self.skip_iterations, 80) if preview else self.skip_iterations
+        render_size = self.width
+        iterations = self.iterations
+        skip_iterations = self.skip_iterations
         self.progress_bar.setVisible(True)
         self.progress_bar.setValue(0)
         custom = self.custom_handler if self.current_map == "自定义映射" else None
@@ -1366,8 +1351,7 @@ class LyapunovFractalApp(QMainWindow):
         map_code = map_codes.get(self.current_map_func.__name__)
         if custom is None and map_code is not None:
             self.info_label.setText(
-                f"正在计算Lyapunov分形 - 函数: {self.current_map}, 序列: {self.sequence}, "
-                f"{'预览' if preview else 'GPU/Taichi'}"
+                f"正在计算Lyapunov分形 - 函数: {self.current_map}, 序列: {self.sequence}, GPU/Taichi"
             )
             try:
                 pattern = np.array([1 if c == 'A' else 2 for c in self.sequence], dtype=np.int32)
@@ -1383,8 +1367,7 @@ class LyapunovFractalApp(QMainWindow):
 
         mode = "CPU多核并行" if use_parallel else "串行计算"
         self.info_label.setText(
-            f"正在计算Lyapunov分形 - 函数: {self.current_map}, 序列: {self.sequence}, "
-            f"模式: {mode}{'（预览）' if preview else ''}"
+            f"正在计算Lyapunov分形 - 函数: {self.current_map}, 序列: {self.sequence}, 模式: {mode}"
         )
 
         self.calculation_thread = LyapunovFractalWorker(
@@ -1417,7 +1400,6 @@ class LyapunovFractalApp(QMainWindow):
             self.calculate_fractal()
         finally:
             self._zoom_in_progress = False
-        self._fractal_refine_timer.start()
 
     def wheel_zoom_fractal(self, cx, cy, factor):
         if factor <= 0:
@@ -1443,23 +1425,6 @@ class LyapunovFractalApp(QMainWindow):
             self.calculate_fractal()
         finally:
             self._zoom_in_progress = False
-        self._fractal_refine_timer.start()
-
-    def refine_fractal_zoom(self):
-        self._zoom_in_progress = False
-        self._refining = True
-        try:
-            self.calculate_fractal()
-        finally:
-            self._refining = False
-
-    def refine_bifurcation_zoom(self):
-        self._bif_zoom_in_progress = False
-        self._bif_refining = True
-        try:
-            self.calculate_bifurcation()
-        finally:
-            self._bif_refining = False
 
     def undo_current_view(self):
         if self.tab_widget.currentIndex() == 1:
@@ -1524,7 +1489,6 @@ class LyapunovFractalApp(QMainWindow):
             self.calculate_bifurcation()
         finally:
             self._bif_zoom_in_progress = False
-        self._bif_refine_timer.start()
 
     def wheel_zoom_bifurcation(self, cr, cx, factor):
         if factor <= 0:
@@ -1549,7 +1513,6 @@ class LyapunovFractalApp(QMainWindow):
             self.calculate_bifurcation()
         finally:
             self._bif_zoom_in_progress = False
-        self._bif_refine_timer.start()
 
     def reset_bifurcation_view(self):
         self._bif_history.clear()
@@ -1563,7 +1526,6 @@ class LyapunovFractalApp(QMainWindow):
             self._bif_zoom_in_progress = False
 
     def calculate_bifurcation(self):
-        preview = bool(self._bif_zoom_in_progress)
         try:
             r_min = float(self.bifurcation_min_edit.text())
             r_max = float(self.bifurcation_max_edit.text())
@@ -1574,30 +1536,27 @@ class LyapunovFractalApp(QMainWindow):
             QMessageBox.warning(self, "错误", "请输入有效的数值")
             return
         if not self._bif_zoom_in_progress:
-            if not self._bif_refining:
-                self._bif_x_range = (0.0, 1.0)
-                self._bif_history.clear()
-                self._bif_home_r = (r_min, r_max)
-                self._bif_home_x = self._bif_x_range
+            self._bif_x_range = (0.0, 1.0)
+            self._bif_history.clear()
+            self._bif_home_r = (r_min, r_max)
+            self._bif_home_x = self._bif_x_range
         self._bif_r_range = (r_min, r_max)
         key = (
             self.current_map, int(self.iterations_spin.value()),
             int(self.skip_spin.value()), float(r_min), float(r_max),
             tuple(float(v) for v in self._bif_x_range),
         )
-        if (not preview and key == self._bif_cache_key
+        if (key == self._bif_cache_key
                 and self.bifurcation_widget.bifurcation_data is not None):
             self.tab_widget.setCurrentIndex(1)
             self.info_label.setText("分叉图：参数未变，使用缓存")
             return
         self.bifurcation_widget.set_ranges((r_min, r_max), self._bif_x_range)
         self._pending_bif_key = key
-        self._bif_preview_mode = preview
-        num_points = 320 if preview else 800
-        iterations = min(self.iterations_spin.value(), 160) if preview else self.iterations_spin.value()
-        skip_iterations = min(self.skip_spin.value(), 80) if preview else self.skip_spin.value()
-        self.info_label.setText(
-            f"正在计算分叉图 - 函数: {self.current_map}{'（预览）' if preview else ''}")
+        num_points = 800
+        iterations = self.iterations_spin.value()
+        skip_iterations = self.skip_spin.value()
+        self.info_label.setText(f"正在计算分叉图 - 函数: {self.current_map}")
 
         custom = self.custom_handler if self.current_map == "自定义映射" else None
         map_codes = {
@@ -1652,16 +1611,14 @@ class LyapunovFractalApp(QMainWindow):
     def display_fractal(self, data):
         self.reset_fractal_ui()
         self.fractal_widget.set_fractal_data(data)
-        if not self._fractal_preview_mode:
-            self._fractal_cache_key = self._pending_fractal_key
+        self._fractal_cache_key = self._pending_fractal_key
         self.tab_widget.setCurrentIndex(0)
         self.info_label.setText(f"Lyapunov分形计算完成 - 大小: {self.width}x{self.height}")
 
     def display_bifurcation(self, data):
         self.reset_bifurcation_ui()
         self.bifurcation_widget.set_bifurcation_data(data)
-        if not self._bif_preview_mode:
-            self._bif_cache_key = self._pending_bif_key
+        self._bif_cache_key = self._pending_bif_key
         self.tab_widget.setCurrentIndex(1)
         self.info_label.setText(f"分叉图计算完成 - 函数: {self.current_map}")
 
