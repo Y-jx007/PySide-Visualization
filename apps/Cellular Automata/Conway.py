@@ -86,7 +86,7 @@ class LifeAutomaton:
     """稠密 numpy 网格上的生命游戏，边界环绕。"""
 
     STABLE_AGE = 12      # 连续存活这么多代 → 视为“稳定”
-    DIE_FADE = 6         # 死亡后保留这么多代“衰亡”色
+    DIE_FADE = 2         # 死亡后只保留这么多代“衰亡”色（要快，否则一片糊）
 
     def __init__(self, width, height):
         self.width = width
@@ -229,10 +229,10 @@ class LifeCanvas(ArrayCanvas):
 
         self.alive_color = QColor(0, 128, 255)
         self.dead_color = QColor(248, 248, 248)
-        self.grid_color = QColor(210, 210, 210)
-        # 状态着色：新生/活跃 暖橙，长期存活 = 用户选的存活色，刚死亡 暗陶土色渐隐
-        self.active_color = QColor(255, 138, 60)
-        self.dying_color = QColor(181, 118, 90)
+        self.grid_color = QColor(226, 226, 226)
+        # 状态着色：活跃=高饱和橙红，稳定=存活色（默认蓝），衰亡=中性灰快速淡出
+        self.active_color = QColor(255, 87, 34)
+        self.dying_color = QColor(184, 184, 184)
         self.color_mode = "mono"          # mono | trail | state
         self.show_grid = True
         self.show_trail = False
@@ -293,9 +293,11 @@ class LifeCanvas(ArrayCanvas):
         dying = np.array([self.dying_color.red(), self.dying_color.green(),
                           self.dying_color.blue()], dtype=np.float32)
 
-        t = np.linspace(0.0, 1.0, n + 1, dtype=np.float32)[:, None]
+        # 年龄 → 颜色：前几代保持纯橙，接近 12 代才快速转蓝，避免中间色糊成一片
+        t = ((np.arange(n + 1, dtype=np.float32) / n) ** 2.2)[:, None]
         alive_lut = (active + (stable - active) * t).astype(np.uint8)
-        f = np.linspace(1.0, 0.0, self.automaton.DIE_FADE, dtype=np.float32)[:, None]
+        f = (1.0 - np.arange(self.automaton.DIE_FADE, dtype=np.float32)
+             / self.automaton.DIE_FADE)[:, None]
         dying_lut = (dead + (dying - dead) * f).astype(np.uint8)
         self._state_luts_cache = (alive_lut, dying_lut)
         return self._state_luts_cache
