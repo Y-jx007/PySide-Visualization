@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout,
                                QComboBox, QSpinBox,
                                QGroupBox, QMessageBox, QTabWidget,
                                QGridLayout, QProgressBar, QDialog, QDialogButtonBox)
-from PySide6.QtCore import QThread, Signal, QRectF, QSize, Qt
+from PySide6.QtCore import QThread, Signal, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QPainter, QPen, QColor, QImage
 import time
 from numba import jit, prange
@@ -991,6 +991,10 @@ class LyapunovFractalApp(QMainWindow):
         self._bif_cache_key = None
         self._pending_fractal_key = None
         self._pending_bif_key = None
+        self._bif_zoom_timer = QTimer(self)
+        self._bif_zoom_timer.setSingleShot(True)
+        self._bif_zoom_timer.setInterval(80)
+        self._bif_zoom_timer.timeout.connect(self.refine_bifurcation_zoom)
         try:
             MayTaichiBackend.warm_up()
         except Exception as exc:
@@ -1205,9 +1209,15 @@ class LyapunovFractalApp(QMainWindow):
     def on_tab_changed(self, index):
         """Tabs are the action: switching to a view recalculates it."""
         if index == 0:
-            self.calculate_fractal()
+            self._bif_zoom_timer.stop()
+            self._bif_zoom_in_progress = False
+            self.calculate_fractal(preserve_view=True)
         else:
-            self.calculate_bifurcation()
+            self.calculate_bifurcation(preserve_view=True)
+
+    def refine_bifurcation_zoom(self):
+        self._bif_zoom_in_progress = False
+        self.calculate_bifurcation(preserve_view=True)
 
     # ---- 事件处理 ----
     def select_function(self, name):
@@ -1300,7 +1310,7 @@ class LyapunovFractalApp(QMainWindow):
     def update_colormap(self, cmap):
         self.fractal_widget.set_colormap(cmap)
 
-    def calculate_fractal(self):
+    def calculate_fractal(self, preserve_view=False):
         seq = self.sequence_edit.text().strip().upper()
         if not seq or any(c not in 'AB' for c in seq):
             QMessageBox.warning(self, "错误", "序列只能包含字母A和B")
@@ -1327,9 +1337,10 @@ class LyapunovFractalApp(QMainWindow):
             self.fractal_widget.set_ranges(self.x_range, self.y_range)
             self._pending_fractal_key = key
             if not self._zoom_in_progress:
-                self._view_history.clear()
-                self._home_x_range = self.x_range
-                self._home_y_range = self.y_range
+                if not preserve_view:
+                    self._view_history.clear()
+                    self._home_x_range = self.x_range
+                    self._home_y_range = self.y_range
         except ValueError:
             QMessageBox.warning(self, "错误", "请输入有效的数值")
             return
@@ -1506,13 +1517,12 @@ class LyapunovFractalApp(QMainWindow):
         new_x1 = new_x0 + height
         self._bif_history.append((self._bif_r_range, self._bif_x_range))
         self._bif_zoom_in_progress = True
-        try:
-            self._bif_x_range = (new_x0, new_x1)
-            self.bifurcation_min_edit.setText(f"{new_r0:.6f}")
-            self.bifurcation_max_edit.setText(f"{new_r1:.6f}")
-            self.calculate_bifurcation()
-        finally:
-            self._bif_zoom_in_progress = False
+        self._bif_x_range = (new_x0, new_x1)
+        self.bifurcation_min_edit.setText(f"{new_r0:.6f}")
+        self.bifurcation_max_edit.setText(f"{new_r1:.6f}")
+        # Coalesce a burst of wheel events; f32 still needs one full rerender
+        # per stop, not one per notch.
+        self._bif_zoom_timer.start()
 
     def reset_bifurcation_view(self):
         self._bif_history.clear()
@@ -1525,7 +1535,7 @@ class LyapunovFractalApp(QMainWindow):
         finally:
             self._bif_zoom_in_progress = False
 
-    def calculate_bifurcation(self):
+    def calculate_bifurcation(self, preserve_view=False):
         try:
             r_min = float(self.bifurcation_min_edit.text())
             r_max = float(self.bifurcation_max_edit.text())
@@ -1536,10 +1546,11 @@ class LyapunovFractalApp(QMainWindow):
             QMessageBox.warning(self, "错误", "请输入有效的数值")
             return
         if not self._bif_zoom_in_progress:
-            self._bif_x_range = (0.0, 1.0)
-            self._bif_history.clear()
-            self._bif_home_r = (r_min, r_max)
-            self._bif_home_x = self._bif_x_range
+            if not preserve_view:
+                self._bif_x_range = (0.0, 1.0)
+                self._bif_history.clear()
+                self._bif_home_r = (r_min, r_max)
+                self._bif_home_x = self._bif_x_range
         self._bif_r_range = (r_min, r_max)
         key = (
             self.current_map, int(self.iterations_spin.value()),
