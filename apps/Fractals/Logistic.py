@@ -459,7 +459,7 @@ class FractalWidget(QWidget):
     def __init__(self):
         super().__init__()
         self.fractal_data = None
-        self.colormap = "bw"
+        self.colormap = "lyapunov"
         self.cached_image = None
         self.setMinimumSize(400, 400)
         self.setCursor(Qt.CrossCursor)
@@ -475,7 +475,23 @@ class FractalWidget(QWidget):
 
     def _build_lut(self):
         """构建当前颜色映射的256级查找表"""
-        if self.colormap == "bw":
+        if self.colormap == "lyapunov":
+            lut = np.zeros((256, 3), dtype=np.uint8)
+            for i in range(256):
+                t = i / 255.0
+                if t < 0.5:
+                    u = (t / 0.5) ** 0.70
+                    r = int(35 + (247 - 35) * u)
+                    g = int(70 + (247 - 70) * u)
+                    b = int(120 + (242 - 120) * u)
+                else:
+                    u = ((t - 0.5) / 0.5) ** 0.70
+                    r = int(247 + (190 - 247) * u)
+                    g = int(247 + (58 - 247) * u)
+                    b = int(242 + (42 - 242) * u)
+                lut[i] = [r, g, b]
+            self._colormap_lut = lut
+        elif self.colormap == "bw":
             lut = np.zeros((256, 3), dtype=np.uint8)
             for i in range(256):
                 lut[i] = [i, i, i]
@@ -663,13 +679,28 @@ class FractalWidget(QWidget):
         if self.fractal_data is None:
             return QImage()
         data = self.fractal_data
-        dmin, dmax = np.min(data), np.max(data)
-        if dmax == dmin:
-            dmax = dmin + 1e-10
+        finite = np.isfinite(data)
+        # -10 is the "no valid iterations" sentinel; it must not stretch the
+        # display range and wash out the actual λ structure.
+        valid = data[finite & (data > -5.0)]
+        if valid.size < 16:
+            valid = data[finite]
+        if valid.size == 0:
+            return QImage()
+        lo, hi = np.percentile(valid, [1.0, 99.0])
+        if hi <= lo:
+            hi = lo + 1e-9
         h, w = data.shape
-        # 归一化到 0-255
-        norm = ((data - dmin) / (dmax - dmin) * 255.0).astype(np.uint8)
-        # 通过LUT获得RGB图像 (h, w, 3)
+        if self.colormap == "lyapunov":
+            # λ = 0 is the meaningful boundary: keep it at the neutral midpoint
+            # so negative (stable) and positive (chaotic) regions both show.
+            vmax = max(abs(float(lo)), abs(float(hi)), 1e-6)
+            signed = np.clip(data / vmax, -1.0, 1.0)
+            signed = np.sign(signed) * np.abs(signed) ** 0.32
+            norm = np.clip(0.5 + 0.5 * signed, 0.0, 1.0)
+        else:
+            norm = np.clip((data - lo) / (hi - lo), 0.0, 1.0)
+        norm = (norm * 255.0).astype(np.uint8)
         rgb = self._colormap_lut[norm]
         img = QImage(rgb.data, w, h, w * 3, QImage.Format_RGB888)
         # 深拷贝以避免数据被垃圾回收
@@ -1109,8 +1140,9 @@ class LyapunovFractalApp(QMainWindow):
         color_layout.setContentsMargins(8, 6, 8, 6)
         color_layout.addWidget(QLabel("映射:"))
         self.colormap_combo = QComboBox()
-        self.colormap_combo.addItems(["bw", "viridis", "hot", "cool", "rainbow", "spectral"])
-        self.colormap_combo.setCurrentText("bw")
+        self.colormap_combo.addItems(["lyapunov", "bw", "viridis", "hot", "cool", "rainbow", "spectral"])
+        self.colormap_combo.setCurrentText("lyapunov")
+        self.colormap_combo.setToolTip("lyapunov：蓝 = λ<0，白 = λ=0，橙 = λ>0")
         self.colormap_combo.currentTextChanged.connect(self.update_colormap)
         color_layout.addWidget(self.colormap_combo, 1)
         layout.addWidget(color_group)
