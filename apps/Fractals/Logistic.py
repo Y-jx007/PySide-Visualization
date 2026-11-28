@@ -79,7 +79,7 @@ _TI = ensure_taichi()
 
 @ti.func
 def _ti_map_step(x, r, map_code):
-    y = ti.cast(0.0, ti.f64)
+    y = ti.cast(0.0, ti.f32)
     if map_code == 1:
         y = r * ti.sin(math.pi * x) / 4.0
     elif map_code == 2:
@@ -96,7 +96,7 @@ def _ti_map_step(x, r, map_code):
 
 @ti.func
 def _ti_map_derivative(x, r, map_code):
-    y = ti.cast(1.0, ti.f64)
+    y = ti.cast(1.0, ti.f32)
     if map_code == 1:
         y = r * math.pi * ti.cos(math.pi * x) / 4.0
     elif map_code == 2:
@@ -112,8 +112,8 @@ def _ti_map_derivative(x, r, map_code):
 
 @ti.kernel
 def _ti_lyapunov_kernel(out: ti.template(), pattern: ti.template(),
-                        x_min: ti.f64, x_max: ti.f64,
-                        y_min: ti.f64, y_max: ti.f64,
+                        x_min: ti.f32, x_max: ti.f32,
+                        y_min: ti.f32, y_max: ti.f32,
                         iterations: ti.i32, skip_iterations: ti.i32,
                         map_code: ti.i32):
     height, width = out.shape
@@ -121,8 +121,8 @@ def _ti_lyapunov_kernel(out: ti.template(), pattern: ti.template(),
     for i, j in ti.ndrange(height, width):
         y_val = y_min + (y_max - y_min) * i / max(height - 1, 1)
         x_val = x_min + (x_max - x_min) * j / max(width - 1, 1)
-        x_state = ti.cast(0.5, ti.f64)
-        lyapunov_sum = ti.cast(0.0, ti.f64)
+        x_state = ti.cast(0.5, ti.f32)
+        lyapunov_sum = ti.cast(0.0, ti.f32)
         valid_iterations = 0
         for k in range(skip_iterations):
             r_val = x_val if pattern[k % seq_len] == 1 else y_val
@@ -142,13 +142,13 @@ def _ti_lyapunov_kernel(out: ti.template(), pattern: ti.template(),
 
 
 @ti.kernel
-def _ti_bifurcation_kernel(out: ti.template(), r_min: ti.f64, r_max: ti.f64,
+def _ti_bifurcation_kernel(out: ti.template(), r_min: ti.f32, r_max: ti.f32,
                            iterations: ti.i32, skip_iterations: ti.i32,
                            map_code: ti.i32, collect: ti.i32):
     n = out.shape[0]
     for p in range(n):
         r = r_min + (r_max - r_min) * p / max(n - 1, 1)
-        x_state = ti.cast(0.5, ti.f64)
+        x_state = ti.cast(0.5, ti.f32)
         for k in range(skip_iterations):
             x_state = _ti_map_step(x_state, r, map_code)
             if x_state <= 1e-10 or x_state >= 1.0 - 1e-10:
@@ -185,7 +185,7 @@ class MayTaichiBackend:
     def calculate(cls, width, height, x_min, x_max, y_min, y_max,
                   pattern_array, iterations, skip_iterations, map_code):
         if cls._out is None or cls._shape != (height, width):
-            cls._out = ti.field(ti.f64, shape=(height, width))
+            cls._out = ti.field(ti.f32, shape=(height, width))
             cls._shape = (height, width)
         key = tuple(int(x) for x in pattern_array)
         if cls._pattern is None or cls._pattern_key != key:
@@ -204,7 +204,7 @@ class MayTaichiBackend:
                               skip_iterations, map_code):
         collect = min(600, iterations)
         if (cls._bif_out is None or cls._bif_shape != (num_points, collect)):
-            cls._bif_out = ti.field(ti.f64, shape=(num_points, collect))
+            cls._bif_out = ti.field(ti.f32, shape=(num_points, collect))
             cls._bif_shape = (num_points, collect)
         cls._bif_out.fill(-1.0)
         _ti_bifurcation_kernel(
