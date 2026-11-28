@@ -427,9 +427,10 @@ class MainWindow(LabWindow):
         self.resize(1000, 720)
         self.setMinimumSize(1000, 720)
 
-        self.grid_width = 400
-        self.grid_height = 400
-        self.cell_size = 2
+        # 与 Lindenmayer 的画布标准一致：600+ 方格铺满正方形画布、每格 1 px
+        self.grid_width = 640
+        self.grid_height = 640
+        self.cell_size = 1
         self.fps = 30
         self.automaton = LifeAutomaton(self.grid_width, self.grid_height)
 
