@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout,
                                QComboBox, QSpinBox,
                                QGroupBox, QMessageBox, QTabWidget,
                                QGridLayout, QProgressBar, QDialog, QDialogButtonBox)
-from PySide6.QtCore import QThread, Signal, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QThread, Signal, QRectF, QSize, Qt
 from PySide6.QtGui import QPainter, QPen, QColor, QImage
 import time
 from numba import jit, prange
@@ -79,7 +79,7 @@ _TI = ensure_taichi()
 
 @ti.func
 def _ti_map_step(x, r, map_code):
-    y = ti.cast(0.0, ti.f32)
+    y = 0.0
     if map_code == 1:
         y = r * ti.sin(math.pi * x) / 4.0
     elif map_code == 2:
@@ -96,7 +96,7 @@ def _ti_map_step(x, r, map_code):
 
 @ti.func
 def _ti_map_derivative(x, r, map_code):
-    y = ti.cast(1.0, ti.f32)
+    y = 1.0
     if map_code == 1:
         y = r * math.pi * ti.cos(math.pi * x) / 4.0
     elif map_code == 2:
@@ -121,8 +121,8 @@ def _ti_lyapunov_kernel(out: ti.template(), pattern: ti.template(),
     for i, j in ti.ndrange(height, width):
         y_val = y_min + (y_max - y_min) * i / max(height - 1, 1)
         x_val = x_min + (x_max - x_min) * j / max(width - 1, 1)
-        x_state = ti.cast(0.5, ti.f32)
-        lyapunov_sum = ti.cast(0.0, ti.f32)
+        x_state = 0.5
+        lyapunov_sum = 0.0
         valid_iterations = 0
         for k in range(skip_iterations):
             r_val = x_val if pattern[k % seq_len] == 1 else y_val
@@ -148,7 +148,7 @@ def _ti_bifurcation_kernel(out: ti.template(), r_min: ti.f32, r_max: ti.f32,
     n = out.shape[0]
     for p in range(n):
         r = r_min + (r_max - r_min) * p / max(n - 1, 1)
-        x_state = ti.cast(0.5, ti.f32)
+        x_state = 0.5
         for k in range(skip_iterations):
             x_state = _ti_map_step(x_state, r, map_code)
             if x_state <= 1e-10 or x_state >= 1.0 - 1e-10:
@@ -202,7 +202,7 @@ class MayTaichiBackend:
     @classmethod
     def calculate_bifurcation(cls, r_min, r_max, num_points, iterations,
                               skip_iterations, map_code):
-        collect = min(600, iterations)
+        collect = min(100, iterations)
         if (cls._bif_out is None or cls._bif_shape != (num_points, collect)):
             cls._bif_out = ti.field(ti.f32, shape=(num_points, collect))
             cls._bif_shape = (num_points, collect)
@@ -434,7 +434,7 @@ class BifurcationCalculator:
                 else:
                     x = map_func(x, r, 1)
             attractor = set()
-            collect_start = max(0, iterations - min(600, iterations))
+            collect_start = max(0, iterations - 100)
             for i in range(iterations):
                 if cancel_flag and cancel_flag():
                     return None
@@ -808,48 +808,40 @@ class BifurcationWidget(QWidget):
         event.accept()
 
     def render_bifurcation_image(self):
+        image = QImage(self.size(), QImage.Format_RGB32)
+        image.fill(QColor(255, 255, 255))
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.Antialiasing, False)
         width, height = self.width(), self.height()
         margin = 40
         self._plot_rect = QRectF(margin, margin, width - 2 * margin, height - 2 * margin)
-        rgb = np.full((height, width, 3), 255, dtype=np.uint8)
-        if self.bifurcation_data:
-            r_min, r_max = self._r_range
-            x_min, x_max = self._x_range
-            if r_max <= r_min:
-                r_max = r_min + 1e-9
-            if x_max <= x_min:
-                x_max = x_min + 1e-9
-            plot_w = self._plot_rect.width()
-            plot_h = self._plot_rect.height()
-            r_parts = []
-            x_parts = []
-            for r, x_vals in self.bifurcation_data:
-                if not (r_min <= r <= r_max):
-                    continue
-                arr = np.asarray(x_vals, dtype=np.float64)
-                arr = arr[(arr >= x_min) & (arr <= x_max)]
-                if arr.size:
-                    r_parts.append(np.full(arr.size, float(r), dtype=np.float64))
-                    x_parts.append(arr)
-            if r_parts:
-                rs = np.concatenate(r_parts)
-                xs = np.concatenate(x_parts)
-                cols = (margin + (rs - r_min) / (r_max - r_min) * plot_w).astype(np.int32)
-                rows = (margin + (x_max - xs) / (x_max - x_min) * plot_h).astype(np.int32)
-                good = ((cols >= 0) & (cols < width) & (rows >= 0) & (rows < height))
-                if good.any():
-                    flat = rows[good] * width + cols[good]
-                    hit = np.bincount(flat, minlength=width * height)
-                    occupied = (hit.reshape(height, width) > 0)
-                    rgb[occupied] = 0
-        image = QImage(rgb.data, width, height, width * 3, QImage.Format_RGB888).copy()
-        painter = QPainter(image)
-        painter.setRenderHint(QPainter.Antialiasing, False)
         painter.setPen(QPen(QColor(0, 0, 0), 1))
         painter.drawLine(margin, height - margin, width - margin, height - margin)
         painter.drawLine(margin, margin, margin, height - margin)
         painter.drawText(margin // 2, height // 2, "x")
         painter.drawText(width // 2, height - margin // 2, "r")
+        if not self.bifurcation_data:
+            painter.end()
+            return image
+        r_min, r_max = self._r_range
+        x_min, x_max = self._x_range
+        if r_max <= r_min:
+            r_max = r_min + 1e-9
+        if x_max <= x_min:
+            x_max = x_min + 1e-9
+        plot_w = self._plot_rect.width()
+        plot_h = self._plot_rect.height()
+        painter.setPen(QPen(QColor(0, 0, 0), 1))
+        for r, x_vals in self.bifurcation_data:
+            if not (r_min <= r <= r_max):
+                continue
+            screen_r = int(margin + (r - r_min) / (r_max - r_min) * plot_w)
+            for x in x_vals:
+                if not (x_min <= x <= x_max):
+                    continue
+                screen_y = int(margin + (x_max - x) / (x_max - x_min) * plot_h)
+                if 0 <= screen_r < width and 0 <= screen_y < height:
+                    painter.drawPoint(screen_r, screen_y)
         painter.end()
         return image
 
@@ -960,7 +952,7 @@ class LyapunovFractalApp(QMainWindow):
         self.x_range = (2.5, 4.0)
         self.y_range = (2.5, 4.0)
         self.sequence = "AB"
-        self.iterations = 300
+        self.iterations = 200
         self.skip_iterations = 100
         self.bifurcation_range = (2.5, 4.0)
         self.use_cpu_parallel = True
@@ -987,14 +979,6 @@ class LyapunovFractalApp(QMainWindow):
         self._bif_x_range = (0.0, 1.0)
         self._bif_home_r = (2.5, 4.0)
         self._bif_home_x = (0.0, 1.0)
-        self._fractal_cache_key = None
-        self._bif_cache_key = None
-        self._pending_fractal_key = None
-        self._pending_bif_key = None
-        self._bif_zoom_timer = QTimer(self)
-        self._bif_zoom_timer.setSingleShot(True)
-        self._bif_zoom_timer.setInterval(80)
-        self._bif_zoom_timer.timeout.connect(self.refine_bifurcation_zoom)
         try:
             MayTaichiBackend.warm_up()
         except Exception as exc:
@@ -1209,15 +1193,9 @@ class LyapunovFractalApp(QMainWindow):
     def on_tab_changed(self, index):
         """Tabs are the action: switching to a view recalculates it."""
         if index == 0:
-            self._bif_zoom_timer.stop()
-            self._bif_zoom_in_progress = False
             self.calculate_fractal(preserve_view=True)
         else:
             self.calculate_bifurcation(preserve_view=True)
-
-    def refine_bifurcation_zoom(self):
-        self._bif_zoom_in_progress = False
-        self.calculate_bifurcation(preserve_view=True)
 
     # ---- 事件处理 ----
     def select_function(self, name):
@@ -1325,17 +1303,7 @@ class LyapunovFractalApp(QMainWindow):
             y_max = float(self.y_max_edit.text())
             self.x_range = (x_min, x_max)
             self.y_range = (y_min, y_max)
-            key = (
-                self.current_map, seq, int(self.iterations), int(self.skip_iterations),
-                float(x_min), float(x_max), float(y_min), float(y_max),
-            )
-            if (key == self._fractal_cache_key
-                    and self.fractal_widget.fractal_data is not None):
-                self.tab_widget.setCurrentIndex(0)
-                self.info_label.setText("Lyapunov 分形：参数未变，使用缓存")
-                return
             self.fractal_widget.set_ranges(self.x_range, self.y_range)
-            self._pending_fractal_key = key
             if not self._zoom_in_progress:
                 if not preserve_view:
                     self._view_history.clear()
@@ -1345,13 +1313,11 @@ class LyapunovFractalApp(QMainWindow):
             QMessageBox.warning(self, "错误", "请输入有效的数值")
             return
 
-        render_size = self.width
-        iterations = self.iterations
-        skip_iterations = self.skip_iterations
         self.progress_bar.setVisible(True)
         self.progress_bar.setValue(0)
         custom = self.custom_handler if self.current_map == "自定义映射" else None
         use_parallel = self.use_cpu_parallel and self.current_map != "自定义映射"
+
         # Taichi kernel must run on the main thread.  At 800² it is only
         # a few ms, so run built-in maps synchronously and keep the UI
         # responsive even for rectangle-zoom recalculation.
@@ -1362,14 +1328,14 @@ class LyapunovFractalApp(QMainWindow):
         map_code = map_codes.get(self.current_map_func.__name__)
         if custom is None and map_code is not None:
             self.info_label.setText(
-                f"正在计算Lyapunov分形 - 函数: {self.current_map}, 序列: {self.sequence}, GPU/Taichi"
+                f"正在计算Lyapunov分形 - 函数: {self.current_map}, 序列: {self.sequence}, 模式: GPU/Taichi"
             )
             try:
                 pattern = np.array([1 if c == 'A' else 2 for c in self.sequence], dtype=np.int32)
                 fractal = MayTaichiBackend.calculate(
-                    render_size, render_size, self.x_range[0], self.x_range[1],
+                    self.width, self.height, self.x_range[0], self.x_range[1],
                     self.y_range[0], self.y_range[1], pattern,
-                    iterations, skip_iterations, map_code,
+                    self.iterations, self.skip_iterations, map_code,
                 )
                 self.display_fractal(fractal)
                 return
@@ -1377,13 +1343,11 @@ class LyapunovFractalApp(QMainWindow):
                 print(f"Taichi 计算失败，回退 worker: {exc}")
 
         mode = "CPU多核并行" if use_parallel else "串行计算"
-        self.info_label.setText(
-            f"正在计算Lyapunov分形 - 函数: {self.current_map}, 序列: {self.sequence}, 模式: {mode}"
-        )
+        self.info_label.setText(f"正在计算Lyapunov分形 - 函数: {self.current_map}, 序列: {self.sequence}, 模式: {mode}")
 
         self.calculation_thread = LyapunovFractalWorker(
-            render_size, render_size, self.x_range, self.y_range,
-            self.sequence, iterations, skip_iterations,
+            self.width, self.height, self.x_range, self.y_range,
+            self.sequence, self.iterations, self.skip_iterations,
             self.current_map_func, self.current_derivative_func, custom, use_parallel
         )
         self.calculation_thread.progress_updated.connect(self.update_progress)
@@ -1517,12 +1481,13 @@ class LyapunovFractalApp(QMainWindow):
         new_x1 = new_x0 + height
         self._bif_history.append((self._bif_r_range, self._bif_x_range))
         self._bif_zoom_in_progress = True
-        self._bif_x_range = (new_x0, new_x1)
-        self.bifurcation_min_edit.setText(f"{new_r0:.6f}")
-        self.bifurcation_max_edit.setText(f"{new_r1:.6f}")
-        # Coalesce a burst of wheel events; f32 still needs one full rerender
-        # per stop, not one per notch.
-        self._bif_zoom_timer.start()
+        try:
+            self._bif_x_range = (new_x0, new_x1)
+            self.bifurcation_min_edit.setText(f"{new_r0:.6f}")
+            self.bifurcation_max_edit.setText(f"{new_r1:.6f}")
+            self.calculate_bifurcation()
+        finally:
+            self._bif_zoom_in_progress = False
 
     def reset_bifurcation_view(self):
         self._bif_history.clear()
@@ -1552,21 +1517,7 @@ class LyapunovFractalApp(QMainWindow):
                 self._bif_home_r = (r_min, r_max)
                 self._bif_home_x = self._bif_x_range
         self._bif_r_range = (r_min, r_max)
-        key = (
-            self.current_map, int(self.iterations_spin.value()),
-            int(self.skip_spin.value()), float(r_min), float(r_max),
-            tuple(float(v) for v in self._bif_x_range),
-        )
-        if (key == self._bif_cache_key
-                and self.bifurcation_widget.bifurcation_data is not None):
-            self.tab_widget.setCurrentIndex(1)
-            self.info_label.setText("分叉图：参数未变，使用缓存")
-            return
         self.bifurcation_widget.set_ranges((r_min, r_max), self._bif_x_range)
-        self._pending_bif_key = key
-        num_points = 800
-        iterations = self.iterations_spin.value()
-        skip_iterations = self.skip_spin.value()
         self.info_label.setText(f"正在计算分叉图 - 函数: {self.current_map}")
 
         custom = self.custom_handler if self.current_map == "自定义映射" else None
@@ -1578,8 +1529,9 @@ class LyapunovFractalApp(QMainWindow):
         if custom is None and map_code is not None:
             try:
                 data = MayTaichiBackend.calculate_bifurcation(
-                    r_min, r_max, num_points,
-                    iterations, skip_iterations, map_code,
+                    r_min, r_max, 800,
+                    self.iterations_spin.value(), self.skip_spin.value(),
+                    map_code,
                 )
                 self.display_bifurcation(data)
                 return
@@ -1587,8 +1539,8 @@ class LyapunovFractalApp(QMainWindow):
                 print(f"Taichi 分叉图失败，回退 CPU: {exc}")
 
         self.bifurcation_thread = BifurcationWorker(
-            r_min, r_max, num_points,
-            iterations, skip_iterations,
+            r_min, r_max, 800,
+            self.iterations_spin.value(), self.skip_spin.value(),
             self.current_map_func, custom
         )
         self.bifurcation_thread.calculation_finished.connect(self.display_bifurcation)
@@ -1622,14 +1574,12 @@ class LyapunovFractalApp(QMainWindow):
     def display_fractal(self, data):
         self.reset_fractal_ui()
         self.fractal_widget.set_fractal_data(data)
-        self._fractal_cache_key = self._pending_fractal_key
         self.tab_widget.setCurrentIndex(0)
         self.info_label.setText(f"Lyapunov分形计算完成 - 大小: {self.width}x{self.height}")
 
     def display_bifurcation(self, data):
         self.reset_bifurcation_ui()
         self.bifurcation_widget.set_bifurcation_data(data)
-        self._bif_cache_key = self._pending_bif_key
         self.tab_widget.setCurrentIndex(1)
         self.info_label.setText(f"分叉图计算完成 - 函数: {self.current_map}")
 
