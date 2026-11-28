@@ -275,7 +275,6 @@ class LSystemWidget(QWidget):
         pm.setDevicePixelRatio(dpr)
         pm.fill(self.bg_color)
         painter = QPainter(pm)
-        painter.scale(dpr, dpr)
         # AA is affordable for normal L-systems; very large strings disable it
         # to keep the first frame responsive.
         if self.path.shape[0] <= 200_000:
