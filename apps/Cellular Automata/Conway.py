@@ -637,12 +637,9 @@ class MainWindow(LabWindow):
         color_row.setSpacing(6)
         color_row.addWidget(QLabel("颜色"))
         self.alive_btn = ColorButton(self.canvas.alive_color)
-        # 与 Lindenmayer 的色块标准一致：18×18
-        self.alive_btn.setFixedSize(18, 18)
         self.alive_btn.colorChanged.connect(self.on_alive_color)
         color_row.addWidget(self.alive_btn)
         self.dead_btn = ColorButton(self.canvas.dead_color)
-        self.dead_btn.setFixedSize(18, 18)
         self.dead_btn.colorChanged.connect(self.on_dead_color)
         color_row.addWidget(self.dead_btn)
         color_row.addStretch()

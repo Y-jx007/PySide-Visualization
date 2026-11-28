@@ -150,7 +150,8 @@ class ColorButton(QPushButton):
     def __init__(self, color=QColor(255, 255, 255), parent=None):
         super().__init__(parent)
         self._color = color
-        self.setFixedSize(30, 30)
+        # 18×18 是全项目的色块标准（Lindenmayer 原先单独指定的尺寸）。
+        self.setFixedSize(18, 18)
 
         # 去除焦点框，保留透明背景（边框在paintEvent中手绘，确保永远可见）
         self.setStyleSheet(
@@ -181,14 +182,14 @@ class ColorButton(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
 
-        # 绘制填充颜色（留出2px边框空间）
-        painter.fillRect(2, 2, self.width()-4, self.height()-4, self._color)
+        # 绘制填充颜色（留出边框空间；18 px 下 1 px 边框才不显笨重）
+        painter.fillRect(2, 2, self.width() - 4, self.height() - 4, self._color)
 
         # 手绘灰色圆角边框（永不消失）
         pen = QPen(QColor("#888888"))
-        pen.setWidth(2)
+        pen.setWidth(1)
         painter.setPen(pen)
-        painter.drawRoundedRect(1, 1, self.width()-2, self.height()-2, 3, 3)
+        painter.drawRoundedRect(1, 1, self.width() - 2, self.height() - 2, 2, 2)
 
 class FPSCounter:
     """帧率统计：tick() 每帧调用，统计窗口到期时返回新的 fps，否则返回 None。
