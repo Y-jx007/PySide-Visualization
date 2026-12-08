@@ -12,20 +12,26 @@ z, z+h/2, z+h/2, z+h), and the diffraction is advanced by half a step before
 and after -- the same Strang layout as nls.NLSE, so the splitting error is
 O(h^2) and the coupling integration error O(h^4).
 
+All array work goes through support.physics.array_backend: the coupling models
+receive an `ops` object and never import numpy themselves, so the same physics
+runs on NumPy or on torch (CUDA) without a second implementation.  The solver
+state stays on the GPU between steps; to_numpy() is only for display/readout.
+Construct the fields as NumPy arrays, then call enable_torch() to move them.
+
 Two limits are regression-tested:
 
 * plane wave (D = 0)  -> must reproduce shg.propagate()
 * |dk| >> kappa sqrt(I) -> must reproduce mixing.cascaded_phase_shift()
-
-NumPy only for now.  The GUI phase will mirror nls.NLSE's torch backend; the
-field/coupling split is deliberately independent of the array module so that
-swap stays local to _diffract() and the FFT calls.
 """
 from __future__ import annotations
 
+import cmath
+import math
 from dataclasses import dataclass
 
 import numpy as np
+
+from support.physics.array_backend import NumpyOps, TorchOps
 
 
 def grid(n=128, extent=16.0):
@@ -50,7 +56,9 @@ class Field:
 class Coupling:
     """Base class: add d(psi_i)/dz contributions to `out`."""
 
-    def accumulate(self, arrays, z, out):
+    indices: tuple = ()
+
+    def accumulate(self, arrays, z, out, ops):
         raise NotImplementedError
 
 
@@ -60,15 +68,17 @@ class SHGCoupling(Coupling):
     def __init__(self, i1=0, i2=1, kappa=1.0, detune=0.0):
         self.i1 = int(i1)
         self.i2 = int(i2)
+        self.indices = (self.i1, self.i2)
         self.kappa = float(kappa)
         self.detune = float(detune)
 
-    def accumulate(self, arrays, z, out):
+    def accumulate(self, arrays, z, out, ops):
         a1 = arrays[self.i1]
         a2 = arrays[self.i2]
-        phase = np.exp(-1j * self.detune * z)
-        out[self.i1] += 1j * self.kappa * a2 * np.conj(a1) * phase
-        out[self.i2] += 0.5j * self.kappa * a1 * a1 * np.conj(phase)
+        phase = cmath.exp(-1j * self.detune * z)
+        inverse = cmath.exp(1j * self.detune * z)
+        out[self.i1] += 1j * self.kappa * a2 * ops.conj(a1) * phase
+        out[self.i2] += 0.5j * self.kappa * a1 * a1 * inverse
 
 
 class CoupledNLSE:
@@ -80,22 +90,116 @@ class CoupledNLSE:
         self.dz = float(dz)
         self.z = float(z)
         self.steps = 0
+        self.backend = "numpy"
+        self.ops = NumpyOps()
+        self._torch = None
+        self._device = None
+        self._warm = False
+        self._validate()
+
+    # ---------- validation ----------
+    def _validate(self):
         if not self.fields:
             raise ValueError("need at least one field")
+        if not hasattr(self.fields[0].psi, "shape"):
+            raise TypeError("psi must be an array")
+        shape = self.fields[0].psi.shape
+        if len(shape) < 1:
+            raise ValueError("field arrays must have at least one dimension")
+        for f in self.fields:
+            if f.psi.shape != shape:
+                raise ValueError(
+                    "all fields must share the same grid shape: %s vs %s"
+                    % (tuple(f.psi.shape), tuple(shape))
+                )
+            if f.k2 is not None and f.k2.shape != shape:
+                raise ValueError("k2 shape must match psi shape")
+            if f.coef and f.k2 is None:
+                raise ValueError("a diffracting field needs k2")
+            if not math.isfinite(float(f.coef)):
+                raise ValueError("coef must be finite")
+            if not self.ops.is_complex(f.psi):
+                raise TypeError("psi must be a complex array")
+        for c in self.couplings:
+            for index in c.indices:
+                if not 0 <= int(index) < len(self.fields):
+                    raise ValueError("coupling index %r out of range" % (index,))
+            if len(c.indices) >= 2 and len(set(c.indices)) != len(c.indices):
+                raise ValueError("coupling indices must be distinct")
+            if not math.isfinite(float(getattr(c, "kappa", 0.0))):
+                raise ValueError("kappa must be finite")
+            if not math.isfinite(float(getattr(c, "detune", 0.0))):
+                raise ValueError("detune must be finite")
+        if not math.isfinite(self.dz) or self.dz <= 0.0:
+            raise ValueError("dz must be finite and > 0")
+
+    # ---------- backend ----------
+    @property
+    def torch_ready(self):
+        return self.backend == "torch" and self._warm
+
+    def enable_torch(self, device=None):
+        """Move the state to torch (CUDA by default); keep numpy fallback on failure."""
+        if self.backend == "torch":
+            return True
+        try:
+            import torch
+        except ImportError:
+            return False
+        if device is None:
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        dev = torch.device(device)
+        for f in self.fields:
+            f.psi = torch.as_tensor(f.psi, dtype=torch.complex128, device=dev)
+            if f.k2 is not None:
+                f.k2 = torch.as_tensor(f.k2, dtype=torch.float64, device=dev)
+        self._torch = torch
+        self._device = dev
+        self.ops = TorchOps(torch, dev)
+        self.backend = "torch"
+        self._warm = False
+        return True
+
+    def warm_torch(self):
+        """Warm cuFFT plans and elementwise kernels without touching the state.
+
+        The dummy fields go through the real split step, not just an FFT:
+        torch.exp() on a 640^2 complex128 tensor is what made the first real
+        step take ~350 ms even after a naive FFT-only warm-up.
+        """
+        if self.backend != "torch":
+            return False
+        saved = self.fields
+        self.fields = [Field(self.ops.zeros_like(f.psi), f.k2, f.coef, f.name)
+                       for f in saved]
+        saved_z, saved_steps = self.z, self.steps
+        try:
+            h = self.dz
+            self._diffract(0.5 * h)
+            self._couple(h)
+            self._diffract(0.5 * h)
+        finally:
+            self.fields = saved
+            self.z = saved_z
+            self.steps = saved_steps
+        self.ops.synchronize()
+        self._warm = True
+        return True
 
     # ---------- linear part ----------
     def _diffract(self, half_dz):
         for f in self.fields:
             if f.coef and f.k2 is not None:
-                f.psi = np.fft.ifft2(
-                    np.fft.fft2(f.psi) * np.exp(-1j * f.coef * f.k2 * half_dz)
-                )
+                phase = self.ops.exp(self.ops.to_complex(
+                    -1j * f.coef * f.k2 * half_dz
+                ))
+                f.psi = self.ops.ifft2(self.ops.fft2(f.psi) * phase)
 
     # ---------- nonlinear part ----------
     def _rhs(self, arrays, z):
-        out = [np.zeros_like(a) for a in arrays]
+        out = [self.ops.zeros_like(a) for a in arrays]
         for c in self.couplings:
-            c.accumulate(arrays, z, out)
+            c.accumulate(arrays, z, out, self.ops)
         return out
 
     def _couple(self, h):
@@ -125,11 +229,15 @@ class CoupledNLSE:
     # ---------- observables ----------
     def power(self, index):
         """Photon flux of one field (sum |psi|^2; area factor cancels in ratios)."""
-        return float(np.sum(np.abs(self.fields[index].psi) ** 2))
+        return self.ops.abs2_sum(self.fields[index].psi)
 
     def total(self, weights):
         """sum(weights[i] * power(i)), e.g. (1, 2) for SHG's Manley-Rowe."""
         return float(sum(w * self.power(i) for i, w in enumerate(weights)))
+
+    def to_numpy(self, index):
+        """Export one field for display/readout; keeps the solver state on device."""
+        return self.ops.to_numpy(self.fields[index].psi)
 
 
 def shg_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,

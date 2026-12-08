@@ -142,5 +142,84 @@ class TestMakerFringe(unittest.TestCase):
         self.assertGreater(self.efficiency(0.4 * np.pi), matched * 0.5)
 
 
+class TestValidation(unittest.TestCase):
+    def base(self, n=8):
+        x, k2 = grid(n, 8.0)
+        return [Field(np.ones((n, n), dtype=np.complex128), k2, 0.0),
+                Field(np.zeros((n, n), dtype=np.complex128), k2, 0.0)]
+
+    def test_rejects_mismatched_shapes(self):
+        f1, f2 = self.base()
+        f2.psi = np.zeros((4, 4), dtype=np.complex128)
+        with self.assertRaises(ValueError):
+            CoupledNLSE([f1, f2], [], dz=0.1)
+
+    def test_rejects_k2_shape_mismatch(self):
+        f1, f2 = self.base()
+        f1.k2 = np.zeros((4, 4))
+        with self.assertRaises(ValueError):
+            CoupledNLSE([f1, f2], [], dz=0.1)
+
+    def test_rejects_out_of_range_coupling(self):
+        f1, f2 = self.base()
+        with self.assertRaises(ValueError):
+            CoupledNLSE([f1, f2], [SHGCoupling(0, 2)], dz=0.1)
+
+    def test_rejects_nonpositive_dz(self):
+        f1, f2 = self.base()
+        for bad in (0.0, -0.1, float("nan")):
+            with self.assertRaises(ValueError):
+                CoupledNLSE([f1, f2], [], dz=bad)
+
+    def test_rejects_diffraction_without_k2(self):
+        psi = np.ones((8, 8), dtype=np.complex128)
+        with self.assertRaises(ValueError):
+            CoupledNLSE([Field(psi, None, 0.5)], [], dz=0.1)
+
+    def test_rejects_nonfinite_coupling(self):
+        f1, f2 = self.base()
+        with self.assertRaises(ValueError):
+            CoupledNLSE([f1, f2], [SHGCoupling(0, 1, kappa=float("nan"))], dz=0.1)
+
+    def test_rejects_real_field(self):
+        x, k2 = grid(8, 8.0)
+        with self.assertRaises(TypeError):
+            CoupledNLSE([Field(np.ones((8, 8)), k2, 0.0)], [], dz=0.1)
+
+
+class TestTorchBackend(unittest.TestCase):
+    def test_enable_torch_matches_numpy(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed")
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        kw = dict(n=32, extent=8.0, kappa=1.0, detune=2.0, dz=0.01,
+                  width=1.0, gaussian=True)
+        cpu = shg_system(**kw)
+        gpu = shg_system(**kw)
+        self.assertTrue(gpu.enable_torch(device=device))
+        self.assertEqual(gpu.backend, "torch")
+        self.assertTrue(gpu.warm_torch())
+        self.assertTrue(gpu.torch_ready)
+        cpu.step(20)
+        gpu.step(20)
+        for i in (0, 1):
+            self.assertLess(
+                float(np.max(np.abs(cpu.to_numpy(i) - gpu.to_numpy(i)))),
+                1e-11,
+            )
+
+    def test_torch_switch_is_idempotent(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed")
+        sim = shg_system(n=16, extent=8.0, gaussian=True)
+        self.assertTrue(sim.enable_torch(device="cpu"))
+        self.assertTrue(sim.enable_torch(device="cpu"))
+        self.assertEqual(sim.backend, "torch")
+
+
 if __name__ == "__main__":
     unittest.main()
