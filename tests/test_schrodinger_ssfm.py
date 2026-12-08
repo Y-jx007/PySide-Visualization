@@ -298,26 +298,40 @@ weighted_drift = abs(weighted1 / weighted0 - 1.0)
 assert plain_drift > 1e-2, ("等权范数本应明显漂移", plain_drift)
 assert weighted_drift < 1e-5, ("梯形加权范数不守恒", weighted_drift)
 
-# RK4 高频保真：近 Nyquist 本征模，一步之后与解析传播子 R(-i y) 对比
-m = nx - 2
-high_mode = np.sin(np.pi * m * i / (nx - 1)) * np.sin(np.pi * 2 * j / (ny - 1))
+# RK4 高频保真：2D 棋盘格本征模（λ 最大的模式），单步与解析传播子 R(-i y) 对比。
+# 注意 |R|² 是概率倍率，振幅倍率是它的平方根；每帧实际是 steps × substeps 步。
+mx, my = nx - 2, ny - 2
+high_mode = np.sin(np.pi * mx * i / (nx - 1)) * np.sin(np.pi * my * j / (ny - 1))
 buf = np.zeros((nx, ny, 2), dtype=np.float32)
 buf[..., 0] = high_mode
 load(buf)
 module.zero_dirichlet_walls()
-lam = 4.0 * np.sin(np.pi * m / (2.0 * (nx - 1))) ** 2 \
-    + 4.0 * np.sin(np.pi * 2 / (2.0 * (ny - 1))) ** 2
+lam = 4.0 * np.sin(np.pi * mx / (2.0 * (nx - 1))) ** 2 \
+    + 4.0 * np.sin(np.pi * my / (2.0 * (ny - 1))) ** 2
 frame_dt = 0.2
-sub = module.rk4_substeps(frame_dt, 0.0)
+sub, capped = module.rk4_substep_plan(frame_dt, 0.0)
+assert not capped, "默认参数不应该触到子步上限"
 sub_dt = frame_dt / sub
 module.update_psi(0, sub_dt)
 got = field()
 coef = (high_mode * got).sum() / (high_mode * high_mode).sum()
 y = lam * sub_dt
-amplitude = abs(coef)
+amplitude = abs(coef)                          # 单子步振幅倍率
+prob_sub = amplitude ** 2
 phase_error = abs(np.angle(coef) + y)          # 精确相位是 -y
-assert amplitude > 0.9995, ("单步振幅损失过大", amplitude, y)
+exact_amp = float(np.sqrt(max(0.0, 1.0 - y ** 6 * (8.0 - y * y) / 576.0)))
+assert abs(amplitude - exact_amp) < 1e-5, ("单步振幅与 |R(iy)| 不符", amplitude, exact_amp)
+assert prob_sub > 0.985, ("单子步概率损失超过判据", prob_sub, y)
 assert phase_error < 5e-3, ("单步相位误差过大", phase_error, y)
+
+frame_steps = 12 * sub                         # 默认 12 步/帧 × 子步
+amp_frame = amplitude ** frame_steps
+prob_frame = amp_frame ** 2
+assert prob_frame > 0.90, ("最高频单帧概率损失过大", prob_frame, frame_steps)
+
+# 子步上限：自定义强势能会触顶，必须能被识别出来
+assert module.rk4_substep_plan(0.25, 100.0) == (16, True)
+assert module.rk4_substep_plan(0.2, 1.0)[1] is False
 
 # 方势：居中的正方形，内部 V=1、外部 0
 module.potential_params[None].strength = 1.0
@@ -358,6 +372,30 @@ if np.abs(module.psi.to_numpy() - before).max() > 1e-6:
 power = module.psi.to_numpy()[..., 0] ** 2 + module.psi.to_numpy()[..., 1] ** 2
 expected = float((TRAPEZOID * power).sum()) / ny ** 2
 assert abs(window._read_norm() - expected) < 1e-6, "Neumann 的显示范数不是加权范数"
+
+# SSFM + Dirichlet 重置：最外圈样本是物理区域内部的值，不能被清零。
+# 把波包挪到左墙，让边界值明显非零（默认高斯在边界上 ~e^-70，测不出来）。
+panel.solver_combo.setCurrentIndex(panel.solver_combo.findData("ssfm"))
+panel.boundary_combo.setCurrentIndex(panel.boundary_combo.findData("dirichlet"))
+panel.sliders["center_x"].setValue(0)
+app.processEvents()
+module.initialize()
+expected_field = module.psi.to_numpy().copy()
+panel.reset_btn.click()
+app.processEvents()
+got = module.psi.to_numpy()
+assert np.abs(got - expected_field).max() < 1e-6, "SSFM+Dirichlet 重置把最外圈样本清零了"
+assert np.abs(got[0, :, 0]).max() > 1e-3, "初始波包在左墙上本来就非零（测试没布置好）"
+block = window.canvas.ssfm.psi_block()
+assert np.abs(block[0, :] - (expected_field[0, :, 0]
+                             + 1j * expected_field[0, :, 1])).max() < 1e-6
+
+# 换回 RK4 + Dirichlet 重置时，墙格点仍应清零
+panel.solver_combo.setCurrentIndex(panel.solver_combo.findData("rk4"))
+panel.reset_btn.click()
+app.processEvents()
+assert np.abs(module.psi.to_numpy()[0, :, 0]).max() < 1e-6, "RK4+Dirichlet 的墙格点没有清零"
+
 window.close()
 app.processEvents()
 print("ok")

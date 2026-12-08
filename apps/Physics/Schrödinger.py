@@ -74,9 +74,12 @@ def potential_func(x, y, width={width}, height={height}):
             y_coords = np.linspace(0, height - 1, height)
             X, Y = np.meshgrid(x_coords, y_coords, indexing='ij')
 
-            # 快路径：整段表达式能直接吃 numpy 数组（用 np.where 之类的写法）
+            # 快路径：整段表达式能直接吃 numpy 数组（用 np.where 之类的写法）。
+            # 返回标量（比如 result = 1.0）时直接广播成整张图，不必退回逐点。
             try:
                 values = np.asarray(potential_func(X, Y), dtype=np.float32)
+                if values.shape == ():
+                    values = np.full((width, height), float(values), dtype=np.float32)
                 if values.shape == (width, height) and np.all(np.isfinite(values)):
                     return np.ascontiguousarray(values), None
             except Exception:
@@ -374,20 +377,32 @@ def update_custom_potential_field(potential_array: ti.types.ndarray()):
         custom_potential_field[i, j] = potential_array[i, j]
 
 # ── RK4 步长限制 ─────────────────────
-# RK4 沿虚轴稳定到 |λΔt| = 2√2，但稳定区边缘的振幅衰减很强：
-# |R(iy)|² = 1 - y⁶(8-y²)/576——y=2.6 时只剩 0.34，高频分量一步就被抹掉。
-# 所以子步按「精度」而不是「稳定」来切：y ≤ 1.0 时最高频单步振幅损失 ~1.2%，
-# 默认 dt=0.2、|V|≤1 下正好 2 个子步，仍在 60 fps 预算内。
+# RK4 沿虚轴稳定到 |λΔt| = 2√2，但稳定区边缘的衰减很强：
+#   |R(iy)|² = 1 - y⁶(8-y²)/576        （概率倍率；振幅倍率是它的平方根）
+# y=2.6 时 |R|² 只剩 0.34，高频分量一步就被抹掉。所以子步按「精度」切：
+# y ≤ 1.0（|R|² ≥ 0.988，最高频单步概率损失 ~1.2%、振幅损失 ~0.6%）。
+# 默认 dt=0.2、|V|≤1 时 y=0.8：单步概率损失 0.34%，每帧 24 个子步累计
+# ~7.7%——这只针对网格尺度的棋盘格模式；实际波包的 k 远低于 π，损耗可忽略。
 RK4_ACCURACY_LIMIT = 1.0
 RK4_SUBSTEP_CAP = 16
 
 
-def rk4_substeps(dt, potential_absmax):
-    """把一步切成多少个子步：λ_max = 8 + |V|max，要求 λ_max·Δt ≤ 1.0。"""
+def rk4_substep_plan(dt, potential_absmax):
+    """返回 (实际子步数, 是否被上限截断)。
+
+    精度判据：λ_max·Δt_sub ≤ 1.0，λ_max = 8 + |V|max（五点拉普拉斯）。
+    截断是给自定义势能留的保险——触顶时精度判据不再成立，界面上要标出来。
+    """
     limit = RK4_ACCURACY_LIMIT / (8.0 + abs(float(potential_absmax)))
     if limit <= 0.0:
-        return 1
-    return max(1, min(RK4_SUBSTEP_CAP, int(math.ceil(dt / limit))))
+        return 1, False
+    required = max(1, int(math.ceil(dt / limit)))
+    return min(RK4_SUBSTEP_CAP, required), required > RK4_SUBSTEP_CAP
+
+
+def rk4_substeps(dt, potential_absmax):
+    """只要子步数（测试和界面常用）。"""
+    return rk4_substep_plan(dt, potential_absmax)[0]
 
 
 # ── OpenGL 渲染画布 ───────────────────────
@@ -426,6 +441,7 @@ class TaichiCanvas(QOpenGLWidget):
         self._ssfm_frames = 0
         self._potential_absmax = float(potential_absmax[None])
         self.substeps = 1
+        self.substeps_capped = False
         init_hue_lut()
 
     def initializeGL(self):
@@ -478,6 +494,7 @@ class TaichiCanvas(QOpenGLWidget):
         self.method = method
         self.bc = bc
         self.substeps = 1
+        self.substeps_capped = False
 
     def set_time_step(self, dt):
         if self.ssfm is not None:
@@ -490,9 +507,6 @@ class TaichiCanvas(QOpenGLWidget):
         if self.ssfm is not None:
             self.ssfm.set_potential(potential_temp.to_numpy())
 
-    def rk4_substeps(self, dt):
-        return rk4_substeps(dt, self._potential_absmax)
-
     def update_simulation(self):
         steps = int(simulation_params[None].steps_per_frame)
         if self.method == "ssfm":
@@ -504,11 +518,13 @@ class TaichiCanvas(QOpenGLWidget):
                 self.ssfm.renormalize()
             psi.from_numpy(self.ssfm.psi_components())
             self.substeps = 1
+            self.substeps_capped = False
         else:
             bc = BC_CODES[self.bc]
             dt = float(simulation_params[None].time_step)
-            m = self.rk4_substeps(dt)
+            m, capped = rk4_substep_plan(dt, self._potential_absmax)
             self.substeps = m
+            self.substeps_capped = capped
             sub_dt = dt / m
             for _ in range(steps * m):
                 update_psi(bc, sub_dt)
@@ -827,9 +843,9 @@ class ControlPanel(QWidget):
 
     def _on_reset(self):
         initialize()
-        # 初始波包在边界上并不严格为零；Dirichlet 的墙格点必须立刻归零，
-        # 否则第一帧会带着非零边界演化（Neumann 的边界格点是真实自由度，不动）。
-        if self.bc == DIRICHLET:
+        # 只有 RK4 的 Dirichlet 才需要把墙格点清零：它的墙就在最外圈格点上。
+        # SSFM 的墙在半格之外，最外圈样本是物理区域内部的合法值，不能清。
+        if self.method == "rk4" and self.bc == DIRICHLET:
             zero_dirichlet_walls()
         self.resetRequested.emit()
         lbl = getattr(self, "lbl_time", None)
@@ -927,6 +943,7 @@ class MainWindow(QMainWindow):
         self._norm_frames = 0
         self._norm_value = self._read_norm()
         self._shown_substeps = 1
+        self._shown_capped = False
         self.fps_counter = FPSCounter()
 
         self.timer = QTimer()
@@ -947,6 +964,8 @@ class MainWindow(QMainWindow):
         if panel.method != "ssfm" and self.canvas.substeps > 1:
             # 强势能 + 大时间步时 RK4 会自动切子步，这里让用户看得见
             text += f" · 子步 {self.canvas.substeps}×"
+            if self.canvas.substeps_capped:
+                text += " · 精度限制已触顶"
         return text
 
     def _on_solver_changed(self):
@@ -974,8 +993,10 @@ class MainWindow(QMainWindow):
             self._applied_dt = dt
         if panel.simulation_running:
             self.canvas.update_simulation()
-            if self._shown_substeps != self.canvas.substeps:
+            if (self._shown_substeps != self.canvas.substeps
+                    or self._shown_capped != self.canvas.substeps_capped):
                 self._shown_substeps = self.canvas.substeps
+                self._shown_capped = self.canvas.substeps_capped
                 self.lbl_method.setText(self._method_text())
             self._sim_time += (simulation_params[None].steps_per_frame
                                * simulation_params[None].time_step)
