@@ -1,8 +1,8 @@
 import threading
 
-from common.qt_base import (FPSCounter, QComboBox, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMainWindow,
-                            QMessageBox, QOpenGLWidget, QPushButton, QScrollArea, QSizePolicy, QTextEdit, QTimer,
-                            QVBoxLayout, QWidget, Qt, LabeledSlider, Signal, math, run_app)
+from common.qt_base import (FPSCounter, QCheckBox, QComboBox, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+                            QMainWindow, QMessageBox, QOpenGLWidget, QPushButton, QScrollArea, QSizePolicy,
+                            QTextEdit, QTimer, QVBoxLayout, QWidget, Qt, LabeledSlider, Signal, math, run_app)
 from common.numpy_base import (np)
 from common.taichi_base import (ti, tm)
 from common.opengl_base import (GL_CLAMP_TO_EDGE, GL_COLOR_BUFFER_BIT, GL_LINEAR, GL_NEAREST, GL_QUADS, GL_RGBA, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_UNSIGNED_BYTE, glBegin, glBindTexture, glClear, glEnable, glEnd, glGenTextures, glTexCoord2f, glTexImage2D, glTexSubImage2D, glTexParameteri, glVertex2f, glViewport)
@@ -325,9 +325,10 @@ def init_hue_lut():
         hue_lut[i] = srgb_color
 
 @ti.kernel
-def visualize():
+def visualize(show_potential: ti.i32):
     # Write the final RGBA texture directly in image row order.  This avoids
     # a 9 MB float32 copy plus clip/transpose on the CPU every frame.
+    tint_scale = 0.25 * ti.cast(show_potential, ti.f32)
     for i, j in psi:
         v = psi[i, j]
         mag = ti.sqrt(v[0]**2 + v[1]**2)
@@ -336,7 +337,8 @@ def visualize():
         idx = ti.cast(hue * lut_size, ti.i32) % lut_size
         rgb = hue_lut[idx]
         pot = potential_temp[i, j]
-        color = 1.5 * mag * rgb + 0.25 * ti.abs(pot)
+        # 势能很强时 0.25·|V| 会把整块画布刷白；勾掉「显示势能」只留波函数
+        color = 1.5 * mag * rgb + tint_scale * ti.abs(pot)
         r = ti.cast(ti.min(1.0, ti.max(0.0, color[0])) * 255.0, ti.u32)
         g = ti.cast(ti.min(1.0, ti.max(0.0, color[1])) * 255.0, ti.u32)
         b = ti.cast(ti.min(1.0, ti.max(0.0, color[2])) * 255.0, ti.u32)
@@ -442,6 +444,7 @@ class TaichiCanvas(QOpenGLWidget):
         self._potential_absmax = float(potential_absmax[None])
         self.substeps = 1
         self.substeps_capped = False
+        self.show_potential = True
         init_hue_lut()
 
     def initializeGL(self):
@@ -528,7 +531,17 @@ class TaichiCanvas(QOpenGLWidget):
             sub_dt = dt / m
             for _ in range(steps * m):
                 update_psi(bc, sub_dt)
-        visualize()
+        visualize(1 if self.show_potential else 0)
+        self._texture_dirty = True
+        self.update()
+
+    def set_potential_visible(self, visible):
+        """切换势能着色；暂停时也能立刻看到效果。"""
+        visible = bool(visible)
+        if visible == self.show_potential:
+            return
+        self.show_potential = visible
+        visualize(1 if visible else 0)
         self._texture_dirty = True
         self.update()
 
@@ -577,6 +590,7 @@ class ControlPanel(QWidget):
     solverChanged = Signal()
     potentialChanged = Signal()
     resetRequested = Signal()
+    displayChanged = Signal()
 
     # 求解器 / 边界：(内部 key, 显示名)。面板只有 330 宽，名字要短；
     # 完整含义在 tooltip 和状态栏里。
@@ -620,6 +634,7 @@ class ControlPanel(QWidget):
         self._custom_ready = False
         self.method = "rk4"
         self.bc = DIRICHLET
+        self.potential_visible = True
         self._init_ui()
 
     # ---------- UI ----------
@@ -645,6 +660,7 @@ class ControlPanel(QWidget):
         panel_layout.addWidget(scroll)
 
         self.preset_combo.currentIndexChanged.connect(self._on_preset_changed)
+        self.hide_potential_cb.toggled.connect(self._on_hide_potential)
         self.solver_combo.currentIndexChanged.connect(self._on_solver_changed)
         self.boundary_combo.currentIndexChanged.connect(self._on_solver_changed)
         self.start_pause_btn.clicked.connect(self._toggle_simulation)
@@ -680,6 +696,10 @@ class ControlPanel(QWidget):
         self.preset_combo = QComboBox()
         self.preset_combo.addItems(["双缝", "单缝", "圆势", "方势", "自定义"])
         h.addWidget(self.preset_combo, 1)
+        # 势能很强时 0.25·|V| 会把画布刷白，给一个只留波函数的开关
+        self.hide_potential_cb = QCheckBox("隐藏势能")
+        self.hide_potential_cb.setToolTip("只在画面上隐藏势能着色，不影响演化")
+        h.addWidget(self.hide_potential_cb)
         layout.addWidget(row)
 
         form = QFormLayout()
@@ -841,6 +861,10 @@ class ControlPanel(QWidget):
         self.bc = self.boundary_combo.currentData()
         self.solverChanged.emit()
 
+    def _on_hide_potential(self, checked):
+        self.potential_visible = not checked
+        self.displayChanged.emit()
+
     def _on_reset(self):
         initialize()
         # 只有 RK4 的 Dirichlet 才需要把墙格点清零：它的墙就在最外圈格点上。
@@ -925,6 +949,7 @@ class MainWindow(QMainWindow):
         self.control_panel.solverChanged.connect(self._on_solver_changed)
         self.control_panel.potentialChanged.connect(self._on_potential_changed)
         self.control_panel.resetRequested.connect(self._on_reset)
+        self.control_panel.displayChanged.connect(self._on_display_changed)
 
         # 统计放在状态栏，面板就不用为了三行数字挤压参数区
         bar = self.statusBar()
@@ -977,6 +1002,9 @@ class MainWindow(QMainWindow):
 
     def _on_potential_changed(self):
         self.canvas.refresh_potential()
+
+    def _on_display_changed(self):
+        self.canvas.set_potential_visible(self.control_panel.potential_visible)
 
     def _on_reset(self):
         self._sim_time = 0.0

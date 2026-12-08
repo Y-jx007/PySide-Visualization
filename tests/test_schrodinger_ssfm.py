@@ -347,6 +347,15 @@ assert abs(rows.mean() - (nx - 1) / 2) < 2.0, "方势不居中（x）"
 assert abs(cols.mean() - (ny - 1) / 2) < 2.0, "方势不居中（y）"
 assert np.abs(values[~inside]).max() < 1e-6, "方势外部不为零"
 
+# 隐藏势能：同一帧里 visualize(1) 让方块变灰、visualize(0) 只剩波函数（全黑）
+module.psi.fill(0.0)
+module.visualize(1)
+on = int(module.texture_output.to_numpy()[270, 540] & 255)      # R 字节
+module.visualize(0)
+off = int(module.texture_output.to_numpy()[270, 540] & 255)
+assert on > 40, ("势能着色没有出现", on)
+assert off == 0, ("隐藏势能后仍有着色", off)
+
 # 状态迁移：RK4 → SSFM → RK4 之后再改边界，不能把旧 SSFM 状态灌回来
 from PySide6.QtWidgets import QApplication
 
