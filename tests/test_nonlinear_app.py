@@ -154,6 +154,41 @@ class TestNonlinearWindow(unittest.TestCase):
                       self.window.double_label):
             self.assertTrue(label.toolTip())
 
+    def test_beam_strip_only_shows_for_doubling(self):
+        self.switch("调频")
+        self.assertFalse(self.window.beam_box.isHidden())
+        self.window.process_combo.setCurrentText("和频")
+        self.assertTrue(self.window.beam_box.isHidden())
+
+    def test_fringe_plot_hidden_for_sampled_processes(self):
+        self.switch("调频")
+        for name in ("孪生光束", "脉冲倍频", "级联 χ²"):
+            self.window.process_combo.setCurrentText(name)
+            self.assertTrue(self.window.fringe_box.isHidden())
+        self.window.process_combo.setCurrentText("倍频")
+        self.assertFalse(self.window.fringe_box.isHidden())
+
+    def test_four_wave_readout_is_a_conversion(self):
+        self.switch("调频")
+        self.window.process_combo.setCurrentText("四波混频")
+        text = self.window.readout_label.text()
+        self.assertIn("共轭", text)
+        self.assertIn("%", text)
+        self.assertLessEqual(self.window.canvas.sfg.peak(), 1.0)
+
+    def test_pulse_efficiency_never_exceeds_one(self):
+        self.switch("调频")
+        self.window.process_combo.setCurrentText("脉冲倍频")
+        self.window.length_slider.setValue(300)
+        self.window.walk_slider.setValue(0)
+        self.assertLessEqual(self.window.canvas.pulse.efficiency(), 1.0)
+        self.assertNotIn("265", self.window.readout_label.text())
+
+    def test_qpm_note_counts_periods(self):
+        self.switch("调频")
+        self.window.qpm_check.setChecked(True)
+        self.assertIn("周期", self.window.poling_note.text())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,14 +20,14 @@ from common.lab_window import LabWindow
 from common.qt_base import (
     LabeledSlider, QCheckBox, QColor, QComboBox, QFileDialog, QGroupBox,
     QHBoxLayout, QLabel, QMessageBox, QPainter, QPen, QPointF, QPushButton,
-    QRectF, QSizePolicy, QStackedWidget, QTabWidget, QTimer, QVBoxLayout, QWidget,
+    QRectF, QStackedWidget, QTabWidget, QTimer, QVBoxLayout, QWidget,
     Qt, run_app,
 )
 from common.field_canvas import ArrayCanvas
 from support.physics.nls import MODELS, NLSE, PALETTE, PRESETS, palette_lut
 from support.physics.mixing import PulseSHG, SFGMap, cascaded_phase_shift
 from support.physics.beam2d import CascadedBeam, TwinBeamField
-from support.physics.quantum import photon_difference_variance, shot_noise_variance, squeezing_db, twin_beams
+from support.physics.quantum import photon_difference_variance, shot_noise_variance
 from support.physics.shg import SHGMap, beam_lut
 from support.physics.spm import TemporalNLSE
 
@@ -41,9 +41,10 @@ MIX_HTML = {
         "泵浦未耗尽：每产生一对光子，两臂各加一个 → 差值噪声被压到真空底。</div>"
     ),
     "级联 χ²": (
-        '<div style="font-size:12px; color:#1b1b1b;">Δφ ≈ −(κ²/Δk)·I·L&thinsp;&thinsp;(|Δk| ≫ κ√I)</div>'
+        '<div style="font-size:12px; color:#1b1b1b;">Δφ ≈ −(κ²/2Δk)·I·L&thinsp;&thinsp;(|Δk| ≫ κ√I)</div>'
         '<div style="font-size:10px; color:#4a4a4a; margin-top:4px;">'
-        "倍频长不起来，却仍回踢基频：失配的 χ⁽²⁾ 等效成 χ⁽³⁾，符号随 Δk 翻转。</div>"
+        "倍频长不起来，却仍回踢基频：失配的 χ⁽²⁾ 等效成 χ⁽³⁾，符号随 Δk 翻转"
+        "（此演示固定 Δk=+40，故为自散焦）。</div>"
     ),
     "脉冲倍频": (
         '<div style="font-size:12px; color:#1b1b1b;">∂A₁/∂z = iκA₂A₁*e<sup>−iΔkz</sup> − i(β₁/2)∂²A₁/∂t²</div>'
@@ -52,8 +53,8 @@ MIX_HTML = {
         "δ = 1/v_g(2ω) − 1/v_g(ω)：倍频跑得快慢不同，会从泵浦里滑出去。</div>"
     ),
     "四波混频": (
-        '<div style="font-size:12px; color:#1b1b1b;">dA₃/dz = iκ(2P)A₃ + iκA₁A₂A₄*&thinsp;e<sup>+iΔkz</sup></div>'
-        '<div style="font-size:12px; color:#1b1b1b;">dA₄/dz = iκ(2P)A₄ + iκA₁A₂A₃*&thinsp;e<sup>+iΔkz</sup></div>'
+        '<div style="font-size:12px; color:#1b1b1b;">dA₃/dz = iκ(2P²)A₃ + iκA₁A₂A₄*&thinsp;e<sup>+iΔkz</sup></div>'
+        '<div style="font-size:12px; color:#1b1b1b;">dA₄/dz = iκ(2P²)A₄ + iκA₁A₂A₃*&thinsp;e<sup>+iΔkz</sup></div>'
         '<div style="font-size:10px; color:#4a4a4a; margin-top:4px;">'
         "两束泵浦（各 P）未耗尽；第二项产生相位共轭波，第一项是交叉相位调制。</div>"
     ),
@@ -262,10 +263,10 @@ class FringePlot(QWidget):
         self.update()
 
     def peak_text(self, model):
-        """倍频/和频/差频按百分比，四波混频按增益倍数（种子只有 1e-9）"""
+        """倍频/和频/差频按百分比，四波混频按共轭转换率（0..1）。"""
         peak = model.peak_efficiency()
-        if peak < 1e-6:
-            return "增益 %.0f×" % (float(np.sqrt(peak)) / 1e-9)
+        if getattr(model, "branch", "") == "四波混频":
+            return "共轭 %.1f%%" % (peak * 100.0)
         return "峰值 %.1f%%" % (peak * 100.0)
 
     def paintEvent(self, event):
@@ -490,18 +491,19 @@ class OpticsCanvas(ArrayCanvas):
 
     def __init__(self, window, parent=None):
         super().__init__(aspect=1.0, minimum=(480, 480), parent=parent)
+        # 固定方形画布：图像按 640×640 出，窗口变大时四周留白，不再假装可扩展。
         self.setFixedSize(640, 640)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setCursor(Qt.CrossCursor)
         self.window = window
         self.mode = MODES[0]
-        # 直接在启动时就要 GPU：384² 比原来的 192² 细一倍，画面不再靠放大糊上去。
+        # 直接在启动时就要 GPU：640² 比原来的 192² 细三倍多，画面不再靠放大糊上去。
         self.space = NLSE(size=640, backend="torch")
         self.time = TemporalNLSE(backend="torch")
         self.torch_ok = self._prepare_torch()
         if not self.torch_ok:
-            # 没有 torch 时 640² 的 NumPy 步进不可接受，退回原来的 192²。
-            self.space = NLSE(size=192, backend="torch")
+            # 没有 torch 时 640² 的 NumPy 步进不可接受（实测约 58 ms/步），退回 192²。
+            self.space = NLSE(size=192, backend="numpy")
+            self.time = TemporalNLSE(backend="numpy")
         self.doubling = SHGMap()
         self.sfg = SFGMap()
         self.pulse = PulseSHG()
@@ -559,30 +561,6 @@ class OpticsCanvas(ArrayCanvas):
                 self.set_array(np.ascontiguousarray(
                     palette_lut(PALETTE, gamma=1.0)[(norm * 255).astype(np.uint8)]
                 ))
-                return
-                idler = n_i[picks][:60]
-                difference = (n_s - n_i)[picks][:60]
-                bands = []
-                # 固定色标：0–45 个光子。用样本自己归一化会把“增益变大”这件事
-                # 整幅抵消掉，画面永不变化（就是这个 bug）。
-                shared = 45.0
-                for values in (signal, idler, difference):
-                    strip = np.zeros((60, values.size, 3), dtype=float)
-                    frac = np.clip(np.abs(values) / shared, 0.0, 1.0)[None, :, None]
-                    strip[:] = 252.0 + (np.array([24.0, 96.0, 150.0]) - 252.0) * frac
-                    bands.append(strip.astype(np.uint8))
-                art = np.vstack(bands)
-                self.set_array(np.ascontiguousarray(art))
-                return
-                height, slot, gap = 300, 16, 3
-                width = counts.size * slot
-                art = np.full((height, width, 3), 252, dtype=np.uint8)
-                peak = max(int(counts.max()), 1)
-                for index, count in enumerate(counts):
-                    top = height - int((height - 30) * count / peak)
-                    left = index * slot
-                    art[top:, left:left + slot - gap] = (24, 96, 150)
-                self.set_array(np.ascontiguousarray(art))
                 return
             if self.process == "脉冲倍频":
                 field = self.pulse.map().T
@@ -911,11 +889,14 @@ class MainWindow(LabWindow):
         self.qpm_check.toggled.connect(self.on_qpm)
         qpm_layout.addWidget(self.qpm_check)
         self.poling_slider = LabeledSlider(
-            "周期 Λ", 30, 200, 63, formatter=lambda v: "%.2f" % (v / 10.0)
+            "周期 Λ", 5, 40, 10, formatter=lambda v: "%.2f" % (v / 10.0)
         )
         self.poling_slider.setEnabled(False)
         self.poling_slider.valueChanged.connect(self.on_poling)
         qpm_layout.addWidget(self.poling_slider)
+        self.poling_note = QLabel("")
+        self.poling_note.setStyleSheet("color: #6e6e6e; font-size: 10px;")
+        qpm_layout.addWidget(self.poling_note)
         column.addWidget(qpm_box)
 
         self.beam_box = QGroupBox("光束颜色")
@@ -994,10 +975,13 @@ class MainWindow(LabWindow):
     def on_process(self, name):
         self.canvas.process = name
         self.double_label.setText(MIX_HTML.get(name, DOUBLE_HTML))
-        # 色带解释的是 800→400 nm 的倍频过程，和频/差频时隐藏免得误导
-        self.beam_box.setVisible(True)
+        # 色带解释的是 800→400 nm 的倍频过程；和频/差频/四波混频的游标来自
+        # 另一个模型，显示出来只会误导，所以只在倍频时露出。
+        self.beam_box.setVisible(name == "倍频")
+        # "出射面效率 vs Δk" 只对需要扫相位失配的过程有意义。
+        self.fringe_box.setVisible(name in ("倍频", "和频", "差频", "四波混频"))
         labels = {
-            "四波混频": ("探测 ω₃", "共轭 ω₄", "增益"),
+            "四波混频": ("探测 ω₃", "共轭 ω₄", "共轭"),
             "倍频": ("800 nm", "400 nm", "已转换"),
             "和频": ("800 nm", "266 nm", "n₃"),
             "差频": ("800 nm", "400 nm", "n₂"),
@@ -1007,7 +991,7 @@ class MainWindow(LabWindow):
         self.beam_strip.update()
         self.qpm_check.setEnabled(name == "倍频")
         self.fringe_box.setTitle(
-            "共轭增益 vs Δk" if name == "四波混频" else "出射面效率"
+            "共轭转换 vs Δk" if name == "四波混频" else "出射面效率"
         )
         self.qpm_check.setToolTip("" if name == "倍频" else "和频/差频用两个输入直接匹配，不涉及周期极化")
         self.refresh_doubling()
@@ -1042,33 +1026,57 @@ class MainWindow(LabWindow):
     def poling(self):
         return self.poling_slider.value() / 10.0 if self.qpm_check.isChecked() else None
 
+    def _update_poling_note(self):
+        period = self.poling()
+        if not period:
+            self.poling_note.setText("")
+            return
+        periods = self.length_slider.value() / 100.0 / period
+        if periods < 1.0:
+            self.poling_note.setText(
+                "晶体只有 %.1f 个周期：Λ 太大，建议 Λ ≤ L/2" % periods
+            )
+        else:
+            self.poling_note.setText("晶体含 %.1f 个反转周期" % periods)
+
     def refresh_doubling(self):
+        """只重算当前过程需要的模型（以前每次滑杆都跑全套，约 74 ms）。"""
+        process = self.canvas.process
+        length = self.length_slider.value() / 100.0
+        kappa = self.crystal_kappa_slider.value() / 100.0
+        symmetric = self.symmetric_check.isChecked()
+        self.canvas.quantum_gain = 2.0 + 9.0 * kappa
+
         model = self.canvas.doubling
-        model.configure(
-            length=self.length_slider.value() / 100.0,
-            kappa=self.crystal_kappa_slider.value() / 100.0,
-            symmetric=self.symmetric_check.isChecked(),
-            poling=self.poling(),
-        )
-        self.canvas.quantum_gain = 2.0 + 9.0 * self.crystal_kappa_slider.value() / 100.0
-        pulse = self.canvas.pulse
-        pulse.walk = self.walk_slider.value() / 100.0
-        pulse.length = self.length_slider.value() / 100.0
-        pulse.kappa = self.crystal_kappa_slider.value() / 100.0
-        pulse.dz = pulse.length / pulse.steps
-        self.canvas.pulse.reset()
-        self.canvas.pulse.step(self.canvas.pulse.steps)
-        sfg = self.canvas.sfg
-        sfg.branch = self.process_combo.currentText()
-        sfg.configure(length=self.length_slider.value() / 100.0,
-                      seed2=self.seed_slider.value() / 100.0,
-                      kappa=0.0 if self.symmetric_check.isChecked()
-                      else self.crystal_kappa_slider.value() / 100.0)
+        active = None
+        if process == "倍频":
+            model.configure(length=length, kappa=kappa, symmetric=symmetric,
+                            poling=self.poling())
+            active = model
+        elif process in ("和频", "差频", "四波混频"):
+            sfg = self.canvas.sfg
+            sfg.branch = process
+            sfg.configure(length=length,
+                          seed2=self.seed_slider.value() / 100.0,
+                          kappa=0.0 if symmetric else kappa)
+            active = sfg
+        elif process == "脉冲倍频":
+            pulse = self.canvas.pulse
+            pulse.walk = self.walk_slider.value() / 100.0
+            pulse.length = length
+            pulse.kappa = kappa
+            pulse.dz = pulse.length / pulse.steps
+            pulse.reset()
+            pulse.step(pulse.steps)
+        # 孪生光束是解析采样；级联 χ² 在 render_frame() 里按需重算。
+
+        self._update_poling_note()
         if self.mode == "调频":
             self.canvas.render_frame()
-            active = model if self.canvas.process == "倍频" else self.canvas.sfg
-            self.fringe_plot.update_model(active)
-            self.beam_strip.update_model(model)
+            if active is not None:
+                self.fringe_plot.update_model(active)
+            if process == "倍频":
+                self.beam_strip.update_model(model)
             self.momentum_sketch.update_state(
                 self.qpm_check.isChecked(), self.poling() or 0.0
             )
@@ -1141,9 +1149,10 @@ class MainWindow(LabWindow):
                     gain = self.canvas.quantum_gain
                     diff, mean = photon_difference_variance(gain, runs=1500)
                     shot = shot_noise_variance(gain, runs=1500)
+                    db = 10.0 * np.log10(max(diff / shot, 1e-12))
                     self.readout_label.setText(
-                        "孪生光束 · 增益 %.1f · 每臂 %.1f 光子 · 差值噪声/散粒 %.3f"
-                        % (gain, mean, diff / shot)
+                        "孪生光束 · 压缩增益 %.1f · 每臂 %.1f 光子 · 差值/散粒 %+.1f dB"
+                        % (gain, mean, db)
                     )
                     return
                 if self.canvas.process == "脉冲倍频":
@@ -1155,8 +1164,7 @@ class MainWindow(LabWindow):
                     )
                     return
                 if self.canvas.process == "四波混频":
-                    gain = float(np.sqrt(max(sfg.peak(), 0.0)) / 1e-9)
-                    symbol = "增益 %.0f×" % gain
+                    symbol = "共轭 %.0f%%" % (sfg.peak() * 100.0)
                 elif self.canvas.process == "和频":
                     symbol = "n₃ %.2f" % sfg.peak()
                 else:
