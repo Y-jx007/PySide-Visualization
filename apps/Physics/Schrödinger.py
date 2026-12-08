@@ -53,6 +53,11 @@ class CustomPotentialCompiler:
         }
 
     def compile_potential(self, code_str, width, height):
+        """编译用户输入的势能函数。
+
+        注意：exec 只是执行用户自己写的本地代码，**不是**安全沙箱；
+        如果以后要把编辑器开放给外部输入，需要换成受限的表达式求值。
+        """
         try:
             ns = dict(self.globals_dict)
             body = "\n".join("    " + line if line.strip() else "" for line in code_str.splitlines())
@@ -76,14 +81,15 @@ def potential_func(x, y, width={width}, height={height}):
             except Exception:
                 pass
 
-            # 慢路径：逐点求值（用户写的是普通 Python 标量运算时走这里）
+            # 慢路径：逐点求值（用户写的是普通 Python 标量运算时走这里）。
+            # 求值失败不再悄悄填 0——否则势能图会多出一个没有来源的洞。
             potential_values = np.zeros((width, height), dtype=np.float32)
             for i in range(width):
                 for j in range(height):
                     try:
                         potential_values[i, j] = float(potential_func(X[i, j], Y[i, j]))
-                    except Exception:
-                        potential_values[i, j] = 0.0
+                    except Exception as exc:
+                        return None, f"x={X[i, j]:.1f}, y={Y[i, j]:.1f} 处求值失败: {exc}"
             return potential_values, None
         except Exception as e:
             return None, str(e)
@@ -112,6 +118,7 @@ y_temp1 = ti.Vector.field(2, dtype=ti.f32, shape=resolution)
 y_temp2 = ti.Vector.field(2, dtype=ti.f32, shape=resolution)
 y_temp3 = ti.Vector.field(2, dtype=ti.f32, shape=resolution)
 potential_temp = ti.field(dtype=ti.f32, shape=resolution)
+potential_absmax = ti.field(dtype=ti.f32, shape=())
 # 一个像素一个 u32（RGBA 各一字节）比 Vector(4,u8) 的 to_numpy 快一倍，
 # 2.3 MB 的帧纹理每帧都要回传，这里省下约 0.6 ms。
 texture_output = ti.field(dtype=ti.u32, shape=(resolution[1], resolution[0]))
@@ -197,45 +204,79 @@ def psi0(p):
 # ── RK4 子步 ──────────────────────────
 @ti.func
 def compute_k(i, j, field, potential, bc):
-    """五点差分拉普拉斯；Neumann 把最外圈样本当成墙外的 ghost 行。
+    """五点差分拉普拉斯，墙落在最外圈格点上。
 
-    bc = 0 (Dirichlet)：最外一圈样本固定为 0，墙上就是波节；
-    bc = 1 (Neumann)：最外一圈样本取邻点的镜像值，边界处 ∂ψ/∂n = 0，
-    因此边界上是波腹。两种情况下墙都贴着视场边缘（相差不到一格）。
+    bc = 0 (Dirichlet)：最外圈格点上 ψ = 0，固定不演化；
+    bc = 1 (Neumann)：最外圈格点也是真实自由度，∂ψ/∂n = 0——它的 ghost
+    邻点取镜像值（ψ(-1) = ψ(1)），所以墙上是波腹。
+
+    两种边界的计算区域都是格点 0…N-1，切换时盒子大小不变。
+    （SSFM 用奇偶镜像网格，墙在最外圈样本外半格处，见
+    support/physics/schrodinger_ssfm.py；两套离散各差半格，见技术札记。）
     """
-    left = field[i-1, j]
-    right = field[i+1, j]
-    down = field[i, j-1]
-    up = field[i, j+1]
-    if bc == 1:
-        if i == 1:
-            left = field[i, j]
-        if i == resolution[0] - 2:
-            right = field[i, j]
-        if j == 1:
-            down = field[i, j]
-        if j == resolution[1] - 2:
-            up = field[i, j]
-    laplacian = left + right + down + up - 4.0 * field[i, j]
-    return tm.cdiv(-laplacian + potential[i, j] * field[i, j], tm.vec2(0, 1))
+    center = field[i, j]
+    lap = -4.0 * center
+    if i > 0:
+        lap += field[i-1, j]
+    elif bc == 1:
+        lap += field[i+1, j]
+    if i < resolution[0] - 1:
+        lap += field[i+1, j]
+    elif bc == 1:
+        lap += field[i-1, j]
+    if j > 0:
+        lap += field[i, j-1]
+    elif bc == 1:
+        lap += field[i, j+1]
+    if j < resolution[1] - 1:
+        lap += field[i, j+1]
+    elif bc == 1:
+        lap += field[i, j-1]
+    return tm.cdiv(-lap + potential[i, j] * center, tm.vec2(0, 1))
+
+@ti.func
+def on_grid(i, j, bc):
+    """这个格点是否参与演化：Neumann 全网格，Dirichlet 只有内部。"""
+    inside = True
+    if bc == 0 and (i == 0 or j == 0
+                    or i == resolution[0] - 1 or j == resolution[1] - 1):
+        inside = False
+    return inside
 
 @ti.kernel
-def update_psi(bc: ti.i32):
-    for i, j in ti.ndrange((1, resolution[0]-1), (1, resolution[1]-1)):
-        p = ti.Vector([i, j])
-        potential_temp[i, j] = potential(p)
-        k1[i, j] = compute_k(i, j, psi, potential_temp, bc)
-        y_temp1[i, j] = psi[i, j] + 0.5 * simulation_params[None].time_step * k1[i, j]
-    for i, j in ti.ndrange((1, resolution[0]-1), (1, resolution[1]-1)):
-        k2[i, j] = compute_k(i, j, y_temp1, potential_temp, bc)
-        y_temp2[i, j] = psi[i, j] + 0.5 * simulation_params[None].time_step * k2[i, j]
-    for i, j in ti.ndrange((1, resolution[0]-1), (1, resolution[1]-1)):
-        k3[i, j] = compute_k(i, j, y_temp2, potential_temp, bc)
-        y_temp3[i, j] = psi[i, j] + simulation_params[None].time_step * k3[i, j]
-    for i, j in ti.ndrange((1, resolution[0]-1), (1, resolution[1]-1)):
-        k4[i, j] = compute_k(i, j, y_temp3, potential_temp, bc)
-        psi[i, j] = psi[i, j] + simulation_params[None].time_step * (
-            k1[i, j] + 2.0 * k2[i, j] + 2.0 * k3[i, j] + k4[i, j]) / 6.0
+def update_psi(bc: ti.i32, dt: ti.f32):
+    """一次 RK4 步。
+
+    Dirichlet 的墙格点固定为 0；Neumann 的墙格点是真实自由度、一起演化。
+    中间场（y_temp*）在 Dirichlet 的墙格点上也显式写 0——否则它们会保留
+    上一次（比如 Neumann）留下的残值，被邻点的差分 stencil 当成 ghost 读进去。
+    """
+    for i, j in ti.ndrange(resolution[0], resolution[1]):
+        if on_grid(i, j, bc):
+            potential_temp[i, j] = potential(ti.Vector([i, j]))
+            k1[i, j] = compute_k(i, j, psi, potential_temp, bc)
+            y_temp1[i, j] = psi[i, j] + 0.5 * dt * k1[i, j]
+        else:
+            y_temp1[i, j] = tm.vec2(0, 0)
+    for i, j in ti.ndrange(resolution[0], resolution[1]):
+        if on_grid(i, j, bc):
+            k2[i, j] = compute_k(i, j, y_temp1, potential_temp, bc)
+            y_temp2[i, j] = psi[i, j] + 0.5 * dt * k2[i, j]
+        else:
+            y_temp2[i, j] = tm.vec2(0, 0)
+    for i, j in ti.ndrange(resolution[0], resolution[1]):
+        if on_grid(i, j, bc):
+            k3[i, j] = compute_k(i, j, y_temp2, potential_temp, bc)
+            y_temp3[i, j] = psi[i, j] + dt * k3[i, j]
+        else:
+            y_temp3[i, j] = tm.vec2(0, 0)
+    for i, j in ti.ndrange(resolution[0], resolution[1]):
+        if on_grid(i, j, bc):
+            k4[i, j] = compute_k(i, j, y_temp3, potential_temp, bc)
+            psi[i, j] = psi[i, j] + dt * (
+                k1[i, j] + 2.0 * k2[i, j] + 2.0 * k3[i, j] + k4[i, j]) / 6.0
+        else:
+            psi[i, j] = tm.vec2(0, 0)
 
 # ── 色相查找表 ──────────────────────────
 @ti.func
@@ -292,31 +333,25 @@ def initialize():
 
 @ti.kernel
 def compute_potential_field():
-    """把当前势能写满整张网格：SSFM 需要完整的 V，边缘也要有值。"""
+    """把当前势能写满整张网格，同时记下 |V| 的最大值（RK4 稳定性上限要用）。"""
+    potential_absmax[None] = 0.0
     for i, j in potential_temp:
-        potential_temp[i, j] = potential(ti.Vector([i, j]))
+        value = potential(ti.Vector([i, j]))
+        potential_temp[i, j] = value
+        ti.atomic_max(potential_absmax[None], ti.abs(value))
 
 @ti.kernel
-def apply_walls(bc: ti.i32):
-    """把 ψ 最外一圈样本设成边界条件要求的 ghost 值。
+def zero_dirichlet_walls():
+    """Dirichlet 的墙格点固定为 0（初始化、重置、切换边界后调用）。
 
-    Neumann：边界样本 = 邻点（边界处法向导数为零，是波腹）；
-    Dirichlet：边界样本归零（边界处是波节）。
+    Neumann 不需要这一步：墙格点是真实自由度，由 update_psi 一起演化。
     """
     for j in range(resolution[1]):
-        if bc == 1:
-            psi[0, j] = psi[1, j]
-            psi[resolution[0] - 1, j] = psi[resolution[0] - 2, j]
-        else:
-            psi[0, j] = tm.vec2(0, 0)
-            psi[resolution[0] - 1, j] = tm.vec2(0, 0)
+        psi[0, j] = tm.vec2(0, 0)
+        psi[resolution[0] - 1, j] = tm.vec2(0, 0)
     for i in range(resolution[0]):
-        if bc == 1:
-            psi[i, 0] = psi[i, 1]
-            psi[i, resolution[1] - 1] = psi[i, resolution[1] - 2]
-        else:
-            psi[i, 0] = tm.vec2(0, 0)
-            psi[i, resolution[1] - 1] = tm.vec2(0, 0)
+        psi[i, 0] = tm.vec2(0, 0)
+        psi[i, resolution[1] - 1] = tm.vec2(0, 0)
 
 @ti.kernel
 def update_custom_potential_field(potential_array: ti.types.ndarray()):
@@ -357,6 +392,8 @@ class TaichiCanvas(QOpenGLWidget):
         self.bc = DIRICHLET
         self.ssfm = None
         self._ssfm_frames = 0
+        self._potential_absmax = float(potential_absmax[None])
+        self.substeps = 1
         init_hue_lut()
 
     def initializeGL(self):
@@ -400,19 +437,36 @@ class TaichiCanvas(QOpenGLWidget):
         else:
             if self.ssfm is not None:
                 psi.from_numpy(self.ssfm.psi_components())
-            apply_walls(BC_CODES[bc])
+            # 从 SSFM 的「半格外墙」切回 RK4 的「格点墙」：Dirichlet 的
+            # 边界格点必须归零；Neumann 的边界格点本身就是自由度，不动。
+            if bc == DIRICHLET:
+                zero_dirichlet_walls()
         self.method = method
         self.bc = bc
+        self.substeps = 1
 
     def set_time_step(self, dt):
         if self.ssfm is not None:
             self.ssfm.set_dt(dt)
 
     def refresh_potential(self):
-        """势能参数变了：重算整张 V，同步给 SSFM。"""
+        """势能参数变了：重算整张 V，同步给 SSFM，并更新 RK4 的稳定上限。"""
         compute_potential_field()
+        self._potential_absmax = float(potential_absmax[None])
         if self.ssfm is not None:
             self.ssfm.set_potential(potential_temp.to_numpy())
+
+    def rk4_substeps(self, dt):
+        """RK4 沿虚轴的稳定区间是 |λΔt| ≤ 2√2。
+
+        最硬的模式是五点拉普拉斯（8）再加势能峰值 |V|；超出时把一步切成 m 个
+        子步（物理时间不变），否则强势能 + 大时间步会指数发散。上限 16 只是
+        防止自定义势能写得离谱时把帧率拖死——预设势能的 |V| ≤ 10，m ≤ 2。
+        """
+        limit = 2.6 / (8.0 + self._potential_absmax)
+        if limit <= 0.0:
+            return 1
+        return max(1, min(16, int(math.ceil(dt / limit))))
 
     def update_simulation(self):
         steps = int(simulation_params[None].steps_per_frame)
@@ -424,11 +478,15 @@ class TaichiCanvas(QOpenGLWidget):
             if self._ssfm_frames % 16 == 0:
                 self.ssfm.renormalize()
             psi.from_numpy(self.ssfm.psi_components())
+            self.substeps = 1
         else:
             bc = BC_CODES[self.bc]
-            for _ in range(steps):
-                update_psi(bc)
-            apply_walls(bc)
+            dt = float(simulation_params[None].time_step)
+            m = self.rk4_substeps(dt)
+            self.substeps = m
+            sub_dt = dt / m
+            for _ in range(steps * m):
+                update_psi(bc, sub_dt)
         visualize()
         self._texture_dirty = True
         self.update()
@@ -739,6 +797,10 @@ class ControlPanel(QWidget):
 
     def _on_reset(self):
         initialize()
+        # 初始波包在边界上并不严格为零；Dirichlet 的墙格点必须立刻归零，
+        # 否则第一帧会带着非零边界演化（Neumann 的边界格点是真实自由度，不动）。
+        if self.bc == DIRICHLET:
+            zero_dirichlet_walls()
         self.resetRequested.emit()
         lbl = getattr(self, "lbl_time", None)
         if lbl is not None:
@@ -804,6 +866,7 @@ class MainWindow(QMainWindow):
         # 先初始化 Taichi 侧参数，再建面板：面板滑条的默认值最终生效
         init_parameters()
         initialize()
+        zero_dirichlet_walls()             # 默认 Dirichlet，初始波包的边界归零
         custom_potential_field.fill(0.0)
 
         self.control_panel = ControlPanel()
@@ -833,6 +896,7 @@ class MainWindow(QMainWindow):
         self._applied_dt = float(simulation_params[None].time_step)
         self._norm_frames = 0
         self._norm_value = compute_norm()
+        self._shown_substeps = 1
         self.fps_counter = FPSCounter()
 
         self.timer = QTimer()
@@ -849,7 +913,11 @@ class MainWindow(QMainWindow):
     def _method_text(self):
         panel = self.control_panel
         name = "SSFM" if panel.method == "ssfm" else "RK4"
-        return f"{name} · {BC_LABELS[panel.bc]}"
+        text = f"{name} · {BC_LABELS[panel.bc]}"
+        if panel.method != "ssfm" and self.canvas.substeps > 1:
+            # 强势能 + 大时间步时 RK4 会自动切子步，这里让用户看得见
+            text += f" · 子步 {self.canvas.substeps}×"
+        return text
 
     def _on_solver_changed(self):
         self.canvas.set_method(self.control_panel.method, self.control_panel.bc)
@@ -876,6 +944,9 @@ class MainWindow(QMainWindow):
             self._applied_dt = dt
         if panel.simulation_running:
             self.canvas.update_simulation()
+            if self._shown_substeps != self.canvas.substeps:
+                self._shown_substeps = self.canvas.substeps
+                self.lbl_method.setText(self._method_text())
             self._sim_time += (simulation_params[None].steps_per_frame
                                * simulation_params[None].time_step)
 

@@ -106,6 +106,27 @@ class TestUnitarity(unittest.TestCase):
         solver.renormalize()
         self.assertAlmostEqual(solver.norm() / reference, 1.0, places=6)
 
+    def test_float32_drift_is_roundoff(self):
+        """范数漂移只来自 complex64 的 cuFFT，不是分裂步的方法误差。"""
+        psi, potential = self._packet()
+        exact = SplitStepSchrodinger(SHAPE, bc=DIRICHLET, dt=0.02, use_torch=False)
+        exact.set_psi(psi)
+        exact.set_potential(potential)
+        reference = exact.norm()
+        exact.step(400)
+        self.assertLess(abs(exact.norm() / reference - 1.0), 1e-10)
+
+        fast = SplitStepSchrodinger(SHAPE, bc=DIRICHLET, dt=0.02, use_torch=True)
+        if fast.backend != "torch":
+            self.skipTest("CUDA 不可用")
+        fast.set_psi(psi)
+        fast.set_potential(potential)
+        before = fast.norm()
+        fast.step(400)
+        self.assertLess(abs(fast.norm() / before - 1.0), 1e-4)
+        fast.renormalize()
+        self.assertLess(abs(fast.norm() / before - 1.0), 1e-6)
+
     def test_packet_bounces_off_the_wall(self):
         nx, ny = 96, 16
         i, j = np.meshgrid(np.arange(nx), np.arange(ny), indexing="ij")
@@ -172,7 +193,11 @@ class TestValidation(unittest.TestCase):
             solver.set_potential(np.zeros((7, 8), dtype=np.float32))
 
 
-# 在独立进程里验证应用里的 RK4 边界：Taichi 进程内重复 init 会伤到别的测试。
+# 在独立进程里验证应用里的 RK4：Taichi 进程内重复 init 会伤到别的测试。
+# 1) 两种边界的格点位置：用盒子的本征模，对比离散本征值 exp(-i λ t)。
+#    Dirichlet 的墙在最外圈格点上（sin 在 i=0、N-1 为零），
+#    Neumann 的墙也在格点上（cos 在 i=0、N-1 导数为零，ghost 取镜像）。
+# 2) 存一个自由波包的 RK4 轨迹，给父进程和 SSFM 对照。
 _APP_PROBE = r'''
 import importlib.util
 import sys
@@ -183,47 +208,122 @@ spec = importlib.util.spec_from_file_location("probe", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
+nx, ny = module.resolution
+i = np.arange(nx)[:, None]
+j = np.arange(ny)[None, :]
+
+
+def mode(bc, m, n):
+    if bc == 0:
+        base = np.sin(np.pi * m * i / (nx - 1)) * np.sin(np.pi * n * j / (ny - 1))
+    else:
+        base = np.cos(np.pi * m * i / (nx - 1)) * np.cos(np.pi * n * j / (ny - 1))
+    buf = np.zeros((nx, ny, 2), dtype=np.float32)
+    buf[..., 0] = base
+    return buf
+
+
 module.init_parameters()
-module.initialize()
+module.potential_params[None].strength = 0.0
+dt, steps = 0.05, 100
 
-module.apply_walls(1)
-raw = module.psi.to_numpy()
-assert np.allclose(raw[0, :, 0], raw[1, :, 0], atol=1e-6), "Neumann 边界不是镜像"
-assert np.allclose(raw[-1, :, 0], raw[-2, :, 0], atol=1e-6)
+for bc in (0, 1):
+    m, n = 200, 100
+    start = mode(bc, m, n)
+    module.psi.from_numpy(start)
+    if bc == 0:
+        module.zero_dirichlet_walls()
+        raw = module.psi.to_numpy()
+        assert np.allclose(raw[0, :, 0], 0.0, atol=1e-6), "Dirichlet 边界不为零"
+        assert np.allclose(raw[:, 0, 0], 0.0, atol=1e-6)
+    for _ in range(steps):
+        module.update_psi(bc, dt)
+    raw = module.psi.to_numpy()
+    got = raw[..., 0] + 1j * raw[..., 1]
+    lam = 4.0 * np.sin(np.pi * m / (2.0 * (nx - 1))) ** 2 \
+        + 4.0 * np.sin(np.pi * n / (2.0 * (ny - 1))) ** 2
+    exact = start[..., 0] * np.exp(-1j * lam * dt * steps)
+    err = np.abs(got - exact).max()
+    assert err < 2e-4, ("bc", bc, "err", err)
 
-module.apply_walls(0)
+# 自由波包：RK4 跑 60 步，起点/终点存给父进程做 SSFM 对照
+packet = np.exp(-((i - 0.35 * nx) ** 2 + (j - 0.5 * ny) ** 2) / (2 * 30.0 ** 2)) \
+    * np.exp(1j * 0.25 * i)
+start = np.zeros((nx, ny, 2), dtype=np.float32)
+start[..., 0] = packet.real
+start[..., 1] = packet.imag
+module.psi.from_numpy(start)
+module.zero_dirichlet_walls()
+for _ in range(60):
+    module.update_psi(0, 0.05)
 raw = module.psi.to_numpy()
-assert np.allclose(raw[0, :, 0], 0.0, atol=1e-6), "Dirichlet 边界不为零"
-assert np.allclose(raw[:, 0, 0], 0.0, atol=1e-6)
-
-for _ in range(6):
-    module.update_psi(1)
-    module.apply_walls(1)
-raw = module.psi.to_numpy()
-assert np.all(np.isfinite(raw)), "Neumann 推进出现 NaN"
-assert np.abs(raw).max() > 0.0, "波函数被清零"
-assert np.allclose(raw[0, :, 0], raw[1, :, 0], atol=1e-5), "Neumann 边界被破坏"
+final = raw[..., 0] + 1j * raw[..., 1]
+np.savez(sys.argv[2], start=start, final=final)
 print("ok")
 '''
 
 
 class TestFiniteDifferenceWalls(unittest.TestCase):
-    def test_rk4_boundary_kernels(self):
+    """RK4 的边界位置、自由波包与 SSFM 的对照（都在子进程里跑 Taichi）。"""
+
+    @classmethod
+    def setUpClass(cls):
         app = os.path.join(ROOT, "apps", "Physics", "Schrödinger.py")
         if not os.path.exists(app):
-            self.skipTest("应用文件不在预期位置")
+            raise unittest.SkipTest("应用文件不在预期位置")
+        import tempfile
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.data = os.path.join(cls._tmp.name, "rk4_packet.npz")
         env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
         try:
-            result = subprocess.run(
-                [sys.executable, "-c", _APP_PROBE, app],
-                cwd=ROOT, env=env, capture_output=True, text=True, timeout=180,
+            cls.result = subprocess.run(
+                [sys.executable, "-c", _APP_PROBE, app, cls.data],
+                cwd=ROOT, env=env, capture_output=True, text=True, timeout=240,
             )
         except subprocess.TimeoutExpired:
+            cls.result = None
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def test_rk4_eigenmodes_and_wall_positions(self):
+        if self.result is None:
             self.skipTest("Taichi 初始化超时")
         self.assertEqual(
-            result.returncode, 0,
-            (result.stdout + result.stderr)[-800:],
-        )
+            self.result.returncode, 0,
+            (self.result.stdout + self.result.stderr)[-800:])
+
+    def test_rk4_matches_ssfm_for_a_free_packet(self):
+        if self.result is None:
+            self.skipTest("Taichi 初始化超时")
+        if self.result.returncode != 0:
+            self.skipTest("RK4 探针失败，见上一个用例")
+
+        with np.load(self.data) as data:
+            start = np.array(data["start"])
+            final = np.array(data["final"])
+        solver = SplitStepSchrodinger(start.shape[:2], bc=DIRICHLET, dt=0.05,
+                                      use_torch=True)
+        if solver.backend != "torch":
+            self.skipTest("需要 CUDA 才能 60 步跑完 1080×540")
+        solver.set_psi(start[..., 0] + 1j * start[..., 1])
+        solver.step(60)
+        reference = solver.psi_block()
+
+        scale = float(np.abs(final).max())
+        self.assertGreater(scale, 0.0)
+        difference = float(np.abs(reference - final).max()) / scale
+        # 两套空间离散不同（五点差分 vs 谱方法），相位差 O(dx²)，几个百分点
+        self.assertLess(difference, 0.05, f"SSFM 与 RK4 的波包差异 {difference:.1%}")
+
+        def centroid(field):
+            weight = np.abs(field) ** 2
+            x = np.arange(field.shape[0])[:, None]
+            return float((weight * x).sum() / weight.sum())
+
+        self.assertLess(abs(centroid(reference) - centroid(final)), 1.0,
+                        "两个求解器的波包中心差超过 1 个格点")
 
 
 if __name__ == "__main__":
