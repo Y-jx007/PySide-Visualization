@@ -239,6 +239,12 @@ class CoupledNLSE:
         """Export one field for display/readout; keeps the solver state on device."""
         return self.ops.to_numpy(self.fields[index].psi)
 
+    def add_seed(self, index, envelope):
+        """Add a numpy envelope (e.g. a clicked Gaussian) to one field."""
+        self.fields[index].psi = (
+            self.fields[index].psi + self.ops.from_numpy(envelope)
+        )
+
 
 def shg_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
                coef1=0.5, coef2=0.25, amplitude1=1.0, width=1.6,

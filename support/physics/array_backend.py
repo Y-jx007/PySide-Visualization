@@ -38,6 +38,9 @@ class NumpyOps:
     def to_complex(self, a):
         return np.asarray(a, dtype=np.complex128)
 
+    def from_numpy(self, a):
+        return np.asarray(a, dtype=np.complex128)
+
     def to_numpy(self, a):
         return np.asarray(a)
 
@@ -76,6 +79,9 @@ class TorchOps:
 
     def to_complex(self, a):
         return a.to(self.complex_dtype)
+
+    def from_numpy(self, a):
+        return self.torch.as_tensor(a, dtype=self.complex_dtype, device=self.device)
 
     def to_numpy(self, a):
         return a.detach().cpu().numpy()

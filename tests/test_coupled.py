@@ -187,6 +187,15 @@ class TestValidation(unittest.TestCase):
             CoupledNLSE([Field(np.ones((8, 8)), k2, 0.0)], [], dz=0.1)
 
 
+class TestSeeding(unittest.TestCase):
+    def test_add_seed_only_touches_the_target_field(self):
+        sim = shg_system(n=16, extent=8.0, gaussian=True)
+        p0, p1 = sim.power(0), sim.power(1)
+        sim.add_seed(0, np.full((16, 16), 0.1 + 0j))
+        self.assertGreater(sim.power(0), p0)
+        self.assertAlmostEqual(sim.power(1), p1)
+
+
 class TestTorchBackend(unittest.TestCase):
     def test_enable_torch_matches_numpy(self):
         try:
@@ -219,6 +228,17 @@ class TestTorchBackend(unittest.TestCase):
         self.assertTrue(sim.enable_torch(device="cpu"))
         self.assertTrue(sim.enable_torch(device="cpu"))
         self.assertEqual(sim.backend, "torch")
+
+    def test_add_seed_after_enable_torch(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed")
+        sim = shg_system(n=16, extent=8.0, gaussian=True)
+        sim.enable_torch(device="cpu")
+        before = sim.power(0)
+        sim.add_seed(0, np.full((16, 16), 0.1 + 0j))
+        self.assertGreater(sim.power(0), before)
 
 
 if __name__ == "__main__":

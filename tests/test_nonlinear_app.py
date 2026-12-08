@@ -189,6 +189,39 @@ class TestNonlinearWindow(unittest.TestCase):
         self.window.qpm_check.setChecked(True)
         self.assertIn("周期", self.window.poling_note.text())
 
+    def test_space_subprocess_switches_to_coupled(self):
+        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.app.processEvents()
+        self.assertIsNotNone(self.window.canvas.coupled)
+        self.assertTrue(self.window.model_combo.isHidden())
+        self.assertFalse(self.window.delta_k_slider.isHidden())
+        self.assertFalse(self.window.coupling_kappa_slider.isHidden())
+        views = [self.window.view_combo.itemText(i)
+                 for i in range(self.window.view_combo.count())]
+        self.assertIn("基频", views)
+        self.assertIn("η", self.window.readout_label.text())
+
+    def test_coupled_subprocess_steps_and_reports_manley_rowe(self):
+        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        steps = self.window.steps_slider.value()
+        self.window.tick()
+        self.assertEqual(self.window.canvas.coupled.steps, steps)
+        self.assertIn("MR 漂移", self.window.readout_label.text())
+
+    def test_coupled_phase_view_renders(self):
+        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.window.view_combo.setCurrentText("相位 A₁")
+        self.assertIsNotNone(self.window.canvas.image())
+
+    def test_space_subprocess_back_to_single(self):
+        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.window.space_process_combo.setCurrentText("单场自聚焦")
+        self.app.processEvents()
+        self.assertFalse(self.window.model_combo.isHidden())
+        self.assertTrue(self.window.delta_k_slider.isHidden())
+        self.assertEqual(self.window.view_combo.currentText(), "场")
+        self.assertIn("功率", self.window.readout_label.text())
+
 
 if __name__ == "__main__":
     unittest.main()
