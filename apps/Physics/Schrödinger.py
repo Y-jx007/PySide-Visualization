@@ -545,6 +545,17 @@ class TaichiCanvas(QOpenGLWidget):
         self._texture_dirty = True
         self.update()
 
+    def warm_up(self):
+        """跑掉 RK4 一帧用到的 kernel（Taichi 是首次调用才 JIT 编译的）。
+
+        不预热的话窗口出现后的第一帧会卡 ~400 ms：update_psi ~325 ms、
+        visualize ~50 ms、compute_norm ~30 ms。调用方在窗口 show() 之前调它，
+        之后再 initialize() 一次，状态回到 t=0。
+        """
+        update_psi(BC_CODES[self.bc], float(simulation_params[None].time_step))
+        visualize(1 if self.show_potential else 0)
+        compute_norm()
+
     def paintGL(self):
         if self.texture_id is None:
             return
@@ -942,6 +953,11 @@ class MainWindow(QMainWindow):
         self.control_panel = ControlPanel()
         compute_potential_field()          # 面板写入了默认参数，先把整张 V 算出来
         self.canvas = TaichiCanvas()
+        # Taichi 的 kernel 首次调用才编译：趁窗口还没 show() 先把 RK4 一帧跑掉，
+        # 否则第一个可见帧会卡 ~0.4 s。预热会推进一步，再 initialize() 复原。
+        self.canvas.warm_up()
+        initialize()
+        zero_dirichlet_walls()
 
         main_layout.addWidget(self.control_panel)
         main_layout.addWidget(self.canvas, 1)

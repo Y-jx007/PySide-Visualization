@@ -61,11 +61,15 @@ def prefetch_torch():
     第一次切到 SSFM 时省掉约 2 s 的导入；CUDA 的初始化留给主线程，
     免得这里跟 Taichi 抢驱动锁。导入期间把 GIL 的切换间隔调小，
     主线程只有一次 ~25 ms 的停顿（默认间隔下约 35 ms）。
+    导入完顺手做一次 gc.collect()：torch 导入产生的循环垃圾如果留到之后
+    自动回收，会在几秒后来一次 ~100 ms 的卡顿，不如并进这段本来就吵的窗口。
     """
     old = sys.getswitchinterval()
     sys.setswitchinterval(0.001)
     try:
         _torch_module()
+        import gc
+        gc.collect()
     finally:
         sys.setswitchinterval(old)
     return _torch is not None

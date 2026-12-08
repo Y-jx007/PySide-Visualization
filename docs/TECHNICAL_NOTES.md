@@ -98,6 +98,14 @@ CPU 参考解 `trace_kerr` 仍使用 BL 分离方程；GPU 与 CPU 结果用于�
   `to_numpy` 快一倍；每帧 2.3 MB 的回传从 1.5–1.8 ms 降到 ~0.9 ms。
   势能着色是 `0.25·|V|`，|V| 大时会整屏刷白——「势能」组同一行的「隐藏势能」
   复选框把它关掉，只留波函数（`visualize(show_potential)` 在 kernel 里乘 0/1）。
+- Taichi 的 kernel 是首次调用才 JIT 的：`update_psi` 第一次约 325 ms、
+  `visualize` 约 50 ms、`compute_norm` 约 30 ms（`offline_cache=False`，每次
+  启动都重新编译）。所以 `MainWindow.__init__` 在 `show()` 之前调
+  `canvas.warm_up()` 跑掉一帧、再 `initialize()` 复原，否则第一个可见帧会
+  卡 ~0.4 s（就是“第一次运行卡一下”）。代价是窗口出现晚 ~0.5 s。
+  启动后 6–8 s 那段 20–40 ms 的抖动来自后台预导入 torch（为了第一次切 SSFM
+  不用等 2 s）；导入完在后台线程里 `gc.collect()`，避免几秒后再来一次 ~100 ms
+  的回收停顿。
 - 控件面板 330 宽、按「控制 / 求解器 / 势能 / 初始波包」排列，1400×560 窗口下
   全部可见（不需要滚动条）；画布约 1050×526，接近原生 1080×540 的 2:1。
 - 回归测试 `tests/test_schrodinger_ssfm.py`：SSFM 的本征模对照解析相位、酉性、
