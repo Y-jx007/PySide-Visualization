@@ -162,8 +162,13 @@ class SHGMap:
         return beam_lut()[index]
 
     def conversions(self):
-        """Converted energy fraction 2*eta along z at dk = 0 (0 to 1)."""
-        eta = np.clip(self.map[self.mismatches // 2], 0.0, 1.0)
+        """Converted energy fraction 2*eta along z at the best-matched dk (0 to 1).
+
+        With QPM the optimum sits at dk = +/-2*pi/Lambda, not at 0; using the
+        centre row would show 0% next to a bright map.
+        """
+        row = int(np.argmax(self.efficiency()))
+        eta = np.clip(self.map[row], 0.0, 1.0)
         return np.clip(2.0 * eta, 0.0, 1.0)
 
     def beam_colours(self):

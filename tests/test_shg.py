@@ -116,6 +116,13 @@ class TestMap(unittest.TestCase):
         model.configure(poling=3.0)
         self.assertAlmostEqual(model.peak_efficiency(), poled, places=12)
 
+    def test_conversion_legend_follows_the_poled_resonance(self):
+        """With QPM the centre row is dark; the strip must follow the bright row."""
+        model = SHGMap(mismatches=121, samples=80, length=2.0, span=20.0)
+        self.assertGreater(float(model.conversions()[-1]), 0.1)
+        model.configure(poling=1.0)
+        self.assertGreater(float(model.conversions()[-1]), 0.1)
+
     def test_symmetry_switch_zeroes_the_map(self):
         model = SHGMap(mismatches=21, samples=40, length=1.0, kappa=1.0, span=8.0)
         self.assertGreater(model.peak_efficiency(), 0.0)

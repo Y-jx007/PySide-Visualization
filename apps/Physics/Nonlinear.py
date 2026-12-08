@@ -109,10 +109,8 @@ TIPS = {
         "下方小图是当前频谱，自相位调制让它对称展宽——超连续谱的起点。"
     ),
     "调频": (
-        "横轴是晶体位置 z，竖轴是 Δk，颜色和另外两个模式同一套墨青色阶："
-        "越深 = 倍频功率越强；扇形条纹就是 Maker 条纹。"
-        "左侧色带是同一套色阶的图例（浅=800 nm 基频，深=400 nm 倍频），"
-        "游标标出当前转换率。"
+        "横轴是晶体位置 z，竖轴是 Δk，颜色越深表示该过程的产物越强；"
+        "倍频时扇形条纹就是 Maker 条纹，左侧色带是同一套色阶的图例。"
     ),
 }
 
@@ -884,6 +882,7 @@ class MainWindow(LabWindow):
         column.addWidget(crystal_box)
 
         qpm_box = QGroupBox("周期极化（QPM）")
+        self.qpm_box = qpm_box
         qpm_layout = QVBoxLayout(qpm_box)
         self.qpm_check = QCheckBox("周期反转畴")
         self.qpm_check.toggled.connect(self.on_qpm)
@@ -913,6 +912,7 @@ class MainWindow(LabWindow):
         fringe_layout.addWidget(self.fringe_plot)
         column.addWidget(fringe_box)
         column.addStretch(1)
+        self._update_process_controls("倍频")
         return page
 
     # ---------- 参数 ----------
@@ -972,9 +972,20 @@ class MainWindow(LabWindow):
         self.canvas.space.kappa = value / 1000.0
         self.reset_space()
 
+    def _update_process_controls(self, name):
+        """只露出当前过程真正用得到的参数，避免滑杆看起来能调、其实无效。"""
+        mixing = name in ("和频", "差频", "四波混频")
+        self.qpm_box.setVisible(name == "倍频")
+        self.momentum_sketch.setVisible(name == "倍频")
+        self.length_slider.setVisible(name != "孪生光束")
+        self.symmetric_check.setVisible(name != "孪生光束")
+        self.walk_slider.setVisible(name == "脉冲倍频")
+        self.seed_slider.setVisible(mixing)
+
     def on_process(self, name):
         self.canvas.process = name
         self.double_label.setText(MIX_HTML.get(name, DOUBLE_HTML))
+        self._update_process_controls(name)
         # 色带解释的是 800→400 nm 的倍频过程；和频/差频/四波混频的游标来自
         # 另一个模型，显示出来只会误导，所以只在倍频时露出。
         self.beam_box.setVisible(name == "倍频")
