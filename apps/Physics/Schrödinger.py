@@ -15,12 +15,13 @@ ti.init(arch=ti.gpu, default_fp=ti.f32, kernel_profiler=False, offline_cache=Fal
 # ── 结构体定义 ─────────────────────────
 PotentialParams = ti.types.struct(
     strength=ti.f32,
-    preset=ti.i32,          # 0:双缝, 1:单缝, 2:圆形势, 3:自定义
+    preset=ti.i32,          # 0:双缝, 1:单缝, 2:圆形势, 3:方势, 4:自定义
     barrier_thickness=ti.f32,
     single_slit_width=ti.f32,
     double_slit_width=ti.f32,
     double_slit_separation=ti.f32,
-    radius=ti.f32
+    radius=ti.f32,
+    square_size=ti.f32
 )
 WavePacketParams = ti.types.struct(
     momentum=ti.f32,
@@ -141,6 +142,7 @@ def init_parameters():
     potential_params[None].double_slit_width = 10.0
     potential_params[None].double_slit_separation = 50.0
     potential_params[None].radius = 50.0
+    potential_params[None].square_size = 120.0
 
     wave_packet_params[None].momentum = 250.0
     wave_packet_params[None].width = 0.5
@@ -189,7 +191,13 @@ def potential(p):
         if rsqr < potential_params[None].radius ** 2:
             result = 1.0
 
-    elif preset == 3:                   # 自定义势能
+    elif preset == 3:                   # 方势：居中的正方形（强度为正=方势垒，为负=方势阱）
+        half = potential_params[None].square_size / 2
+        if (ti.abs(p[0] - resolution[0] / 2) < half
+                and ti.abs(p[1] - resolution[1] / 2) < half):
+            result = 1.0
+
+    elif preset == 4:                   # 自定义势能
         result = custom_potential_field[int(p[0]), int(p[1])]
 
     return result * potential_params[None].strength
@@ -560,7 +568,8 @@ class ControlPanel(QWidget):
     BOUNDARY_ITEMS = ((DIRICHLET, "Dirichlet"), (NEUMANN, "Neumann"))
     # 改动这些参数会改变 V；其它滑条只影响初始波包或时间步
     POTENTIAL_KEYS = ('strength', 'barrier_thickness', 'single_slit_width',
-                      'double_slit_width', 'double_slit_separation', 'radius')
+                      'double_slit_width', 'double_slit_separation', 'radius',
+                      'square_size')
 
     # key: (标签, 最小, 最大, 默认, 格式化)
     SLIDERS = {
@@ -570,6 +579,7 @@ class ControlPanel(QWidget):
         'double_slit_separation': ('缝间距', 4, 400, 50, str),
         'single_slit_width':      ('缝宽', 0, 400, 50, str),
         'radius':                 ('圆半径', 5, 500, 50, str),
+        'square_size':            ('边长', 10, 500, 120, str),
         'momentum':               ('初始动量', 0, 1000, 250, str),
         'width':                  ('波包半径', 10, 200, 50, lambda v: f"{v / 100:.2f}"),
         'center_x':               ('中心 X', 0, 100, 30, lambda v: f"{v / 100:.2f}"),
@@ -652,7 +662,7 @@ class ControlPanel(QWidget):
         h.setContentsMargins(0, 0, 0, 0)
         h.addWidget(QLabel("类型"))
         self.preset_combo = QComboBox()
-        self.preset_combo.addItems(["双缝", "单缝", "圆势", "自定义"])
+        self.preset_combo.addItems(["双缝", "单缝", "圆势", "方势", "自定义"])
         h.addWidget(self.preset_combo, 1)
         layout.addWidget(row)
 
@@ -668,6 +678,7 @@ class ControlPanel(QWidget):
         self.shape_groups[1] = self._make_shape_group(
             "单缝参数", ['barrier_thickness', 'single_slit_width'])
         self.shape_groups[2] = self._make_shape_group("圆势参数", ['radius'])
+        self.shape_groups[3] = self._make_shape_group("方势参数", ['square_size'])
         for g in self.shape_groups.values():
             layout.addWidget(g)
 
@@ -738,9 +749,9 @@ class ControlPanel(QWidget):
             if error:
                 QMessageBox.warning(self, "编译错误", f"自定义势能函数编译失败:\n{error}")
                 return
-            potential_params[None].preset = 3
-            if self.preset_combo.currentIndex() != 3:
-                self.preset_combo.setCurrentIndex(3)
+            potential_params[None].preset = 4
+            if self.preset_combo.currentIndex() != 4:
+                self.preset_combo.setCurrentIndex(4)
 
     def _compile_and_upload(self, code):
         values, error = potential_compiler.compile_potential(code, resolution[0], resolution[1])
@@ -792,6 +803,8 @@ class ControlPanel(QWidget):
             potential_params[None].double_slit_separation = float(value)
         elif key == "radius":
             potential_params[None].radius = float(value)
+        elif key == "square_size":
+            potential_params[None].square_size = float(value)
         elif key == "barrier_thickness":
             potential_params[None].barrier_thickness = float(value)
         if key in self.POTENTIAL_KEYS:
@@ -802,8 +815,8 @@ class ControlPanel(QWidget):
         potential_params[None].preset = idx
         for k, box in self.shape_groups.items():
             box.setVisible(k == idx)
-        self.edit_potential_btn.setVisible(idx == 3)
-        if idx == 3 and not self._custom_ready:
+        self.edit_potential_btn.setVisible(idx == 4)
+        if idx == 4 and not self._custom_ready:
             self._compile_and_upload(self._custom_code)
         self.potentialChanged.emit()
 

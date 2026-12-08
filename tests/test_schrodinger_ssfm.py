@@ -319,6 +319,20 @@ phase_error = abs(np.angle(coef) + y)          # 精确相位是 -y
 assert amplitude > 0.9995, ("单步振幅损失过大", amplitude, y)
 assert phase_error < 5e-3, ("单步相位误差过大", phase_error, y)
 
+# 方势：居中的正方形，内部 V=1、外部 0
+module.potential_params[None].strength = 1.0
+module.potential_params[None].preset = 3
+module.potential_params[None].square_size = 100.0
+module.compute_potential_field()
+values = module.potential_temp.to_numpy()
+inside = np.abs(values) > 0.5
+count = int(inside.sum())
+assert 0.9 * 100 * 100 < count < 1.1 * 100 * 100, ("方势面积不对", count)
+rows, cols = np.nonzero(inside)
+assert abs(rows.mean() - (nx - 1) / 2) < 2.0, "方势不居中（x）"
+assert abs(cols.mean() - (ny - 1) / 2) < 2.0, "方势不居中（y）"
+assert np.abs(values[~inside]).max() < 1e-6, "方势外部不为零"
+
 # 状态迁移：RK4 → SSFM → RK4 之后再改边界，不能把旧 SSFM 状态灌回来
 from PySide6.QtWidgets import QApplication
 
