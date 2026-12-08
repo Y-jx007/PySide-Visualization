@@ -12,6 +12,12 @@ from support.physics.schrodinger_ssfm import (BC_CODES, BC_LABELS, DIRICHLET, NE
 
 ti.init(arch=ti.gpu, default_fp=ti.f32, kernel_profiler=False, offline_cache=False, advanced_optimization=True)
 
+# 启动阶段就在后台导入 torch：和下面的 ti.init、kernel 预热重叠，窗口出现前
+# 导完并 join（见 MainWindow），运行期不会再出现导入抖动。
+_SSFM_PREFETCH = threading.Thread(
+    target=prefetch_torch, name="ssfm-prefetch", daemon=True)
+_SSFM_PREFETCH.start()
+
 # ── 结构体定义 ─────────────────────────
 PotentialParams = ti.types.struct(
     strength=ti.f32,
@@ -991,12 +997,10 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self._update_simulation)
         self.timer.start(16)
 
-        # 第一次切到 SSFM 要 import torch（约 2 s）。等窗口画顺了再在后台
-        # 导进来：掉帧只有一下（~25 ms），总比用户点下拉框时干等两秒强。
-        self._prefetch_timer = QTimer(self)
-        self._prefetch_timer.setSingleShot(True)
-        self._prefetch_timer.timeout.connect(self._prefetch_fft)
-        self._prefetch_timer.start(2500)
+        # 等后台的 torch 导入结束再返回（run_app 随后才 show()）。它和模块导入
+        # 阶段的 ti.init、这里的 kernel 预热重叠，通常只剩下很少的等待。
+        # 万一超时也不阻塞启动——第一次切 SSFM 时会在主线程补导。
+        _SSFM_PREFETCH.join(timeout=10.0)
 
     def _method_text(self):
         panel = self.control_panel
@@ -1025,9 +1029,6 @@ class MainWindow(QMainWindow):
     def _on_reset(self):
         self._sim_time = 0.0
         self.canvas.sync_from_taichi()
-
-    def _prefetch_fft(self):
-        threading.Thread(target=prefetch_torch, name="ssfm-prefetch", daemon=True).start()
 
     def _update_simulation(self):
         panel = self.control_panel
@@ -1064,7 +1065,6 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.timer.stop()
-        self._prefetch_timer.stop()
         event.accept()
 
 
