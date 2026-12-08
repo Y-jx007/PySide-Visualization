@@ -165,8 +165,13 @@ class NLSE:
         self._intensity_cache = None
 
     def enable_torch(self, device=None):
-        """启用 torch FFT 后端；没有 torch 时保持 NumPy，返回是否成功。"""
+        """启用 torch FFT 后端；没有 torch 时保持 NumPy，返回是否成功。
+
+        成功时同时把 backend 切到 "torch"：否则「先构造、后 enable_torch」的
+        调用会静默留在 CPU（step() 检查的是 self.backend == "torch"）。
+        """
         if self._torch is not None:
+            self.backend = "torch"
             return True
         try:
             import torch
@@ -175,6 +180,7 @@ class NLSE:
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
         self._torch = torch
+        self.backend = "torch"
         self._torch_device = torch.device(device)
         self._torch_disp = None
         self._torch_disp_dt = None

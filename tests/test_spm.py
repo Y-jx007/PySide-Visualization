@@ -52,6 +52,18 @@ class TestSoliton(unittest.TestCase):
         self.sim.step(steps)
         self.assertAlmostEqual(self.sim.spectral_width(), start, delta=0.1 * start)
 
+    def test_width_scales_the_soliton_amplitude(self):
+        """A0 = N/T0: a N=1 pulse stays fundamental at any width."""
+        sim = TemporalNLSE()
+        sim.reset(1.0, 1.5)
+        self.assertAlmostEqual(sim.peak(), (1.0 / 1.5) ** 2, places=9)
+        start = sim.peak()
+        peaks = []
+        for _ in range(250):          # z = 5
+            sim.step(1)
+            peaks.append(sim.peak())
+        self.assertLess(max(peaks) - min(peaks), 0.02 * start)
+
 
 class TestWaterfall(unittest.TestCase):
     def test_rows_fill_from_the_bottom(self):
@@ -111,6 +123,15 @@ class TestRamanShift(unittest.TestCase):
 
     def test_shift_grows_with_the_raman_coefficient(self):
         self.assertLess(self.centroid(0.05), self.centroid(0.02))
+
+    def test_raman_conserves_energy(self):
+        """The Raman term is i*R*A*dI/dt: it must not pump energy in."""
+        sim = TemporalNLSE(dz=0.02)
+        sim.raman = 0.10
+        sim.reset(2.0, 1.0)
+        before = sim.energy()
+        sim.step(250)                 # z = 5
+        self.assertLess(abs(sim.energy() - before) / before, 1e-6)
 
 if __name__ == "__main__":
     unittest.main()

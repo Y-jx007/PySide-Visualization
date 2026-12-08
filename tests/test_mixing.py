@@ -12,6 +12,7 @@ if ROOT not in sys.path:
 
 from support.physics.mixing import (  # noqa: E402
     PulseSHG,
+    SFGMap,
     cascaded_phase_shift,
     fwm_conjugate,
     propagate_sfg,
@@ -52,20 +53,28 @@ class TestSumFrequency(unittest.TestCase):
 
 class TestFourWaveMixing(unittest.TestCase):
     def gain(self, detune, pump=0.6, kappa=1.0, length=2.0):
+        """Conjugate amplitude |A4(L)|/|A3(0)|, in 0..1 (not a dB gain)."""
         return float(fwm_conjugate(np.array([float(detune)]), pump=pump,
                                    kappa=kappa, length=length)[0])
 
-    def test_phase_matched_conjugate_is_amplified(self):
-        self.assertGreater(self.gain(0.0), 10.0)
+    def test_phase_matched_conjugate_is_converted(self):
+        self.assertGreater(self.gain(0.0), 0.5)
+        self.assertLessEqual(self.gain(0.0), 1.0)
 
-    def test_mismatch_suppresses_the_gain(self):
+    def test_mismatch_suppresses_the_conversion(self):
         self.assertGreater(self.gain(0.0), 10.0 * self.gain(30.0))
 
-    def test_gain_grows_with_the_pump(self):
+    def test_conversion_grows_with_the_pump(self):
         self.assertGreater(self.gain(0.0, pump=0.6), self.gain(0.0, pump=0.2))
 
-    def test_no_pump_no_gain(self):
-        self.assertAlmostEqual(self.gain(0.0, pump=0.0), 1.0, places=6)
+    def test_no_pump_no_conversion(self):
+        self.assertAlmostEqual(self.gain(0.0, pump=0.0), 0.0, places=9)
+
+    def test_conversion_is_seed_independent(self):
+        """The old result divided by a 1e-3-seeded A4 and grew like 1/seed."""
+        a = float(fwm_conjugate(np.array([0.0]), seed=1e-6)[0])
+        b = float(fwm_conjugate(np.array([0.0]), seed=1e-3)[0])
+        self.assertAlmostEqual(a, b, places=9)
 
 
 
@@ -92,6 +101,25 @@ class TestPulseSHG(unittest.TestCase):
         walked, _ = self.run_case(0.8)
         self.assertLess(walked, matched)
 
+    def test_efficiency_is_an_energy_fraction(self):
+        """L=3 + depleted pump used to print 265% because of the old ratio."""
+        pulse = PulseSHG(points=256, length=3.0, steps=120, kappa=1.0)
+        pulse.reset()
+        pulse.step(120)
+        converted = 2.0 * float(np.sum(np.abs(pulse.a2) ** 2))
+        self.assertLessEqual(pulse.efficiency(), 1.0)
+        self.assertGreater(pulse.efficiency(), 0.5)
+        self.assertAlmostEqual(pulse.efficiency(), converted / pulse.energy0,
+                               places=12)
+
+
+class TestFwmMap(unittest.TestCase):
+    def test_conversion_is_bounded(self):
+        model = SFGMap(branch="四波混频")
+        peak = model.peak()
+        self.assertGreater(peak, 0.1)
+        self.assertLessEqual(peak, 1.0)
+
 
 
 class TestCascadedChi2(unittest.TestCase):
@@ -104,6 +132,14 @@ class TestCascadedChi2(unittest.TestCase):
 
     def test_phase_falls_off_like_one_over_dk(self):
         self.assertAlmostEqual(self.shift(20.0) / self.shift(80.0), 4.0, delta=0.35)
+
+    def test_coefficient_is_kappa_squared_over_two_dk(self):
+        """The UI used to claim kappa^2/dk; the coupled equations give kappa^2/(2 dk)."""
+        kappa, detune, length = 1.0, 40.0, 2.0
+        phase, _ = cascaded_phase_shift(kappa=kappa, detune=detune, length=length,
+                                        pump=1.0)
+        expected = -kappa ** 2 * length / (2.0 * detune)
+        self.assertAlmostEqual(phase / expected, 1.0, delta=0.02)
 
     def test_no_coupling_no_phase(self):
         phase, _ = cascaded_phase_shift(detune=40.0, kappa=0.0)

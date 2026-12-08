@@ -14,6 +14,9 @@ import numpy as np
 
 from support.physics.shg import propagate
 
+# 四波混频的探针振幅。共轭转换率 = |a4|^2 / _FWM_SEED^2，与种子大小无关。
+_FWM_SEED = 1e-6
+
 
 def _rhs(a1, a2, a3, kappa, detune, z):
     up = 1j * kappa * np.exp(1j * detune * z)
@@ -77,7 +80,9 @@ class SFGMap:
                 kappa=self.kappa, pump=self.seed2,
             )
             self.map = history.T
-            self._exit = np.abs(a4) ** 2
+            # 共轭转换率 = |a4|^2 / |a3(0)|^2（<=1，和种子大小无关）；
+            # 旧版直接把 |a4|^2 当"增益"，数值随内部种子比任意变化。
+            self._exit = np.clip(np.abs(a4) ** 2 / _FWM_SEED ** 2, 0.0, 1.0)
             return self.map
         if self.branch == "差频":
             a1, a2, a3, history = propagate_dfg(
@@ -96,7 +101,7 @@ class SFGMap:
         return self.map
 
     def efficiency(self):
-        """Signal photon flux at the exit face, one value per mismatch."""
+        """Exit-face number: signal/idler photon flux, or FWM conversion (0..1)."""
         return self._exit
 
     def peak(self):
@@ -159,12 +164,19 @@ def _rhs_fwm(a3, a4, kappa, pump, detune, z):
 
 
 def fwm_conjugate(delta_k, length=2.0, samples=200, kappa=1.0, pump=0.6,
-                  seed=1e-6):
-    """Amplitude gain of the conjugate wave when only the probe is seeded."""
+                  seed=_FWM_SEED):
+    """Conjugate amplitude |A4(L)| / |A3(0)| when only the probe is seeded.
+
+    Returns a number in [0, 1] (|A3|^2 + |A4|^2 is conserved here).  It is
+    *not* the parametric amplitude gain: at zero mismatch the XPM term
+    (2*kappa*P^2) cancels the coupling (kappa*P^2), so the probe gain only
+    slightly exceeds 1.  Seeding A4 with seed*1e-3 and dividing by it -- the
+    old behaviour -- produced a seed-dependent "gain" in the hundreds.
+    """
     detune = np.asarray(delta_k, dtype=float)
     dz = length / float(samples)
     a3 = np.full(detune.shape, complex(seed))
-    a4 = np.full(detune.shape, complex(seed * 1e-3))
+    a4 = np.zeros(detune.shape, dtype=np.complex128)
     z = 0.0
     for _ in range(int(samples)):
         b3, b4 = _rhs_fwm(a3, a4, kappa, pump, detune, z)
@@ -176,15 +188,15 @@ def fwm_conjugate(delta_k, length=2.0, samples=200, kappa=1.0, pump=0.6,
         a3 = a3 + dz * (b3 + 2.0 * c3 + 2.0 * d3 + e3) / 6.0
         a4 = a4 + dz * (b4 + 2.0 * c4 + 2.0 * d4 + e4) / 6.0
         z += dz
-    return np.abs(a4) / (seed * 1e-3)
+    return np.abs(a4) / seed
 
 def propagate_fwm(delta_k, length=2.0, samples=200, kappa=1.0, pump=0.6,
-                  seed=1e-6):
+                  seed=_FWM_SEED):
     """Same as fwm_conjugate but keeps |A4|^2 at every step (for the map)."""
     detune = np.asarray(delta_k, dtype=float)
     dz = length / float(samples)
     a3 = np.full(detune.shape, complex(seed))
-    a4 = np.full(detune.shape, complex(seed * 1e-3))
+    a4 = np.zeros(detune.shape, dtype=np.complex128)
     history = [np.abs(a4) ** 2]
     z = 0.0
     for _ in range(int(samples)):
@@ -235,6 +247,7 @@ class PulseSHG:
         self.a1 = amplitude * np.exp(-self.t ** 2 / (2.0 * width ** 2))
         self.a2 = np.zeros(self.n, dtype=np.complex128)
         self.z = 0.0
+        self.energy0 = float(np.sum(np.abs(self.a1) ** 2))
         self.history = [np.abs(self.a2) ** 2]
 
     def _dispersion(self, beta):
@@ -266,7 +279,13 @@ class PulseSHG:
         return np.array(self.history)
 
     def efficiency(self):
-        return float(np.sum(np.abs(self.a2) ** 2) / max(np.sum(np.abs(self.a1) ** 2), 1e-30))
+        """Converted energy fraction 2*sum|a2|^2 / N0, always in 0..1.
+
+        The old ratio divided by the *instantaneous* pump, which shrinks as
+        the pump depletes; at L=3 it printed 265% "conversion".
+        """
+        converted = 2.0 * float(np.sum(np.abs(self.a2) ** 2))
+        return float(min(converted / max(self.energy0, 1e-30), 1.0))
 
     def shift(self):
         """Mean time offset of the harmonic relative to the pump (walk-off)."""

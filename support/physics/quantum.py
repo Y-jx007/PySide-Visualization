@@ -31,8 +31,9 @@ def twin_beams(gain, runs=2000, seed=7):
     ch, sh = np.cosh(r), np.sinh(r)
 
     def vacuum():
-        # 真空正交分量方差 1/2
-        return (rng.normal(size=runs) + 1j * rng.normal(size=runs)) / np.sqrt(2.0)
+        # 每个正交分量方差 1/2（复振幅 <|a|^2> = 1/2），所以实部虚部都要缩 1/2。
+        # 之前除以 sqrt(2) 得到的是方差 1，整条压缩曲线因此差 3 dB。
+        return (rng.normal(size=runs) + 1j * rng.normal(size=runs)) / 2.0
 
     a_s, a_i = vacuum(), vacuum()
     out_s = a_s * ch + np.conj(a_i) * sh

@@ -41,7 +41,10 @@ class CascadedBeam:
     def step(self, count=1):
         for _ in range(int(count)):
             intensity = np.abs(self.field) ** 2
-            phase = -self.kappa ** 2 / max(abs(self.detune), 1e-6) * intensity * self.dz
+            # 失配的符号决定等效 n2 的符号：+dk 自散焦、-dk 自聚焦。
+            # 用 abs() 会把两种情形画成同一张图，和界面说明相反。
+            detune = self.detune if abs(self.detune) > 1e-6 else 1e-6
+            phase = -self.kappa ** 2 / detune * intensity * self.dz
             self.field = self.field * np.exp(1j * phase)
             spectrum = np.fft.fft(self.field) * np.exp(-0.5j * self.kx ** 2 / self.k * self.dz)
             self.field = np.fft.ifft(spectrum)
@@ -57,7 +60,12 @@ class CascadedBeam:
         return np.unwrap(aligned, axis=1)
 
 class TwinBeamField:
-    """两束光滑高斯光斑，逐帧亮度一起起伏——孪生光束的样子。"""
+    """示意用的孪生光束图：两束光斑逐帧一起起伏。
+
+    注意这是按画面临时构造的统计（Gamma 亮度 + 独立高斯噪声），
+    不是 quantum.twin_beams() 的 TMSV 采样；差值带的噪声 ∝ sqrt(gain)，
+    只用来示意"两臂相关"，不要拿它去读压缩度。
+    """
 
     def __init__(self, points=64, frames=90, gain=4.0, seed=7, width=0.9):
         self.n = int(points)

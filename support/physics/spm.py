@@ -5,10 +5,10 @@
 
 Sign convention: beta2 > 0 in this equation means anomalous dispersion in the
 usual fibre convention (where the equation is i A_z = (beta2/2) A_tt - gamma
-|A|^2 A).  With beta2 = +1, gamma = 1 and width T0 = 1, a sech pulse of
-amplitude N is exactly the N-soliton: N = 1 propagates unchanged, N = 2
-breathes with period pi/2, and the spectrum broadens through self-phase
-modulation as N grows.
+|A|^2 A).  With beta2 = +1, gamma = 1, a sech pulse A0 sech(t/T0) is exactly
+the N-soliton when A0 T0 = N (since N^2 = gamma P0 T0^2 / |beta2|): N = 1
+propagates unchanged, N = 2 breathes with period pi/2, and the spectrum
+broadens through self-phase modulation as N grows.
 
 Spatial and temporal NLSE are the same equation with the transverse coordinate
 replaced by (retarded) time, so this module reuses the palette and split-step
@@ -59,6 +59,7 @@ class TemporalNLSE:
 
     def enable_torch(self, device=None):
         if self._torch is not None:
+            self.backend = "torch"
             return True
         try:
             import torch
@@ -67,6 +68,7 @@ class TemporalNLSE:
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
         self._torch = torch
+        self.backend = "torch"
         self._torch_device = torch.device(device)
         self._torch_disp = None
         self._torch_disp_dz = None
@@ -122,9 +124,15 @@ class TemporalNLSE:
 
     # ---------- 初始条件 ----------
     def reset(self, order=2.0, width=1.0):
-        """sech pulse of amplitude `order`: N = 1 is a fundamental soliton."""
+        """sech pulse with soliton order N = `order`: A0 = N / T0.
+
+        The N-soliton condition is N^2 = gamma P0 T0^2 / |beta2|, so with
+        beta2 = gamma = 1 the peak amplitude must be N / T0.  Using A0 = N
+        makes the slider lie whenever T0 != 1.
+        """
         width = max(float(width), 0.1)
-        self.field = (float(order) / np.cosh(self.t / width)).astype(np.complex128)
+        amplitude = float(order) / width
+        self.field = (amplitude / np.cosh(self.t / width)).astype(np.complex128)
         self.steps = 0
         self._buffer[:] = 0.0
         self.filled = 0
@@ -145,8 +153,10 @@ class TemporalNLSE:
             theta = half * intensity
             field = field * (np.cos(theta) + 1j * np.sin(theta))
             if self.raman:
+                # 拉曼项的系数是纯虚的，A_z = i tau_R A dI/dt 必须保持 |A|^2；
+                # 原来的 field += i... 每步把模长乘上 1 + O(dz^2)，z=5 能多出 17% 能量。
                 ramp = np.gradient(intensity, self.dt)
-                field = field + 1j * self.raman * self.dz * field * ramp
+                field = field * np.exp(1j * self.raman * self.dz * ramp)
             field = np.fft.ifft(np.fft.fft(field) * self._dispersion)
             intensity = np.abs(field) ** 2
             theta = half * intensity

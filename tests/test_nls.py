@@ -237,5 +237,20 @@ class TestTwoPhoton(unittest.TestCase):
         self.assertGreater(strong, weak)
 
 
+class TestTorchBackend(unittest.TestCase):
+    def test_enable_torch_switches_the_backend(self):
+        """enable_torch() used to leave backend='numpy', so step() stayed on CPU."""
+        try:
+            import torch  # noqa: F401
+        except ImportError:
+            self.skipTest("torch not installed")
+        sim = NLSE(size=32)
+        self.assertEqual(sim.backend, "numpy")
+        self.assertTrue(sim.enable_torch(device="cpu"))
+        self.assertEqual(sim.backend, "torch")
+        self.assertTrue(sim.warm_torch())
+        sim.step(1)
+
+
 if __name__ == "__main__":
     unittest.main()
