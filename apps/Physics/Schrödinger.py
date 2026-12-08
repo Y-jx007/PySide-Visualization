@@ -274,10 +274,12 @@ def update_psi(bc: ti.i32, dt: ti.f32):
     Dirichlet 的墙格点固定为 0；Neumann 的墙格点是真实自由度、一起演化。
     中间场（y_temp*）在 Dirichlet 的墙格点上也显式写 0——否则它们会保留
     上一次（比如 Neumann）留下的残值，被邻点的差分 stencil 当成 ghost 读进去。
+
+    这里不再每步重算 potential_temp：它由 compute_potential_field() 在参数
+    变化时整张写满（连边界一起），每步重算是白算——一帧 24 个子步就是 24 倍。
     """
     for i, j in ti.ndrange(resolution[0], resolution[1]):
         if on_grid(i, j, bc):
-            potential_temp[i, j] = potential(ti.Vector([i, j]))
             k1[i, j] = compute_k(i, j, psi, potential_temp, bc)
             y_temp1[i, j] = psi[i, j] + 0.5 * dt * k1[i, j]
         else:
@@ -385,23 +387,23 @@ def update_custom_potential_field(potential_array: ti.types.ndarray()):
         custom_potential_field[i, j] = potential_array[i, j]
 
 # ── RK4 步长限制 ─────────────────────
-# RK4 沿虚轴稳定到 |λΔt| = 2√2，但稳定区边缘的衰减很强：
-#   |R(iy)|² = 1 - y⁶(8-y²)/576        （概率倍率；振幅倍率是它的平方根）
-# y=2.6 时 |R|² 只剩 0.34，高频分量一步就被抹掉。所以子步按「精度」切：
-# y ≤ 1.0（|R|² ≥ 0.988，最高频单步概率损失 ~1.2%、振幅损失 ~0.6%）。
-# 默认 dt=0.2、|V|≤1 时 y=0.8：单步概率损失 0.34%，每帧 24 个子步累计
-# ~7.7%——这只针对网格尺度的棋盘格模式；实际波包的 k 远低于 π，损耗可忽略。
-RK4_ACCURACY_LIMIT = 1.0
+# RK4 沿虚轴的稳定区间是 |λΔt| ≤ 2√2；λ_max = 8 + |V|max（五点拉普拉斯）。
+# 取 2.6 留一点余量，只在「强势能 + 大时间步」时才会切子步（默认 dt=0.2、
+# |V|≤1 时 m=1，和以前一样快）。
+# 注意这是**稳定**判据、不是精度判据：|R(iy)|² = 1 - y⁶(8-y²)/576，y=1.8 时
+# 网格尺度的棋盘格模式单步只剩 0.72，一帧就基本被抹掉。它对应 k≈π 的
+# 非物理模式；物理波包的 k 远低于 π，色散误差 O(dx²)，不受影响。
+RK4_STEP_LIMIT = 2.6
 RK4_SUBSTEP_CAP = 16
 
 
 def rk4_substep_plan(dt, potential_absmax):
     """返回 (实际子步数, 是否被上限截断)。
 
-    精度判据：λ_max·Δt_sub ≤ 1.0，λ_max = 8 + |V|max（五点拉普拉斯）。
-    截断是给自定义势能留的保险——触顶时精度判据不再成立，界面上要标出来。
+    稳定判据：(8 + |V|max)·Δt_sub ≤ 2.6。上限 16 是给自定义强势能留的保险——
+    触顶时连稳定判据都不再成立，界面上标「精度限制已触顶」。
     """
-    limit = RK4_ACCURACY_LIMIT / (8.0 + abs(float(potential_absmax)))
+    limit = RK4_STEP_LIMIT / (8.0 + abs(float(potential_absmax)))
     if limit <= 0.0:
         return 1, False
     required = max(1, int(math.ceil(dt / limit)))

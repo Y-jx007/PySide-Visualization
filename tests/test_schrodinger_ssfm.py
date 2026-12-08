@@ -299,7 +299,10 @@ assert plain_drift > 1e-2, ("等权范数本应明显漂移", plain_drift)
 assert weighted_drift < 1e-5, ("梯形加权范数不守恒", weighted_drift)
 
 # RK4 高频保真：2D 棋盘格本征模（λ 最大的模式），单步与解析传播子 R(-i y) 对比。
-# 注意 |R|² 是概率倍率，振幅倍率是它的平方根；每帧实际是 steps × substeps 步。
+# 子步只用**稳定**判据（λ_max·Δt ≤ 2.6），默认 dt=0.2 时 y=1.6：网格尺度的
+# 这个非物理模式单步概率只剩 0.84、一帧就基本被抹掉——这是显式 RK4 的固有
+# 数值滤波（物理波包的 k 远低于 π，不受影响）。测试只验证传播子和解析式一致，
+# 并把三个指标记录下来，避免再把「稳定」当「精度」。
 mx, my = nx - 2, ny - 2
 high_mode = np.sin(np.pi * mx * i / (nx - 1)) * np.sin(np.pi * my * j / (ny - 1))
 buf = np.zeros((nx, ny, 2), dtype=np.float32)
@@ -311,6 +314,7 @@ lam = 4.0 * np.sin(np.pi * mx / (2.0 * (nx - 1))) ** 2 \
 frame_dt = 0.2
 sub, capped = module.rk4_substep_plan(frame_dt, 0.0)
 assert not capped, "默认参数不应该触到子步上限"
+assert sub == 1, ("默认参数应该恢复到 1 个子步（和旧版一样快）", sub)
 sub_dt = frame_dt / sub
 module.update_psi(0, sub_dt)
 got = field()
@@ -318,20 +322,23 @@ coef = (high_mode * got).sum() / (high_mode * high_mode).sum()
 y = lam * sub_dt
 amplitude = abs(coef)                          # 单子步振幅倍率
 prob_sub = amplitude ** 2
-phase_error = abs(np.angle(coef) + y)          # 精确相位是 -y
-exact_amp = float(np.sqrt(max(0.0, 1.0 - y ** 6 * (8.0 - y * y) / 576.0)))
-assert abs(amplitude - exact_amp) < 1e-5, ("单步振幅与 |R(iy)| 不符", amplitude, exact_amp)
-assert prob_sub > 0.985, ("单子步概率损失超过判据", prob_sub, y)
-assert phase_error < 5e-3, ("单步相位误差过大", phase_error, y)
+exact_prob = float(max(0.0, 1.0 - y ** 6 * (8.0 - y * y) / 576.0))
+# RK4 的传播子 R(-i y)：实部 1 - y²/2 + y⁴/24，虚部 -(y - y³/6)
+r_real = 1.0 - y * y / 2.0 + y ** 4 / 24.0
+r_imag = -(y - y ** 3 / 6.0)
+assert abs(prob_sub - exact_prob) < 1e-4, ("单步概率倍率与 |R(iy)|² 不符",
+                                           prob_sub, exact_prob)
+assert abs(np.angle(coef) - np.arctan2(r_imag, r_real)) < 5e-3, "单步相位与 R(-iy) 不符"
+# 和精确传播子 exp(-iy) 的偏差：y=1.6 时单步 ~2e-2 rad，属正常量级
+assert abs(np.angle(coef) + y) < 0.05, ("单步相位偏离精确解过多", np.angle(coef), y)
 
 frame_steps = 12 * sub                         # 默认 12 步/帧 × 子步
-amp_frame = amplitude ** frame_steps
-prob_frame = amp_frame ** 2
-assert prob_frame > 0.90, ("最高频单帧概率损失过大", prob_frame, frame_steps)
+prob_frame = amplitude ** (2 * frame_steps)
+assert prob_frame > 0.05, ("最高频单帧概率损失过大", prob_frame, frame_steps)
 
 # 子步上限：自定义强势能会触顶，必须能被识别出来
-assert module.rk4_substep_plan(0.25, 100.0) == (16, True)
-assert module.rk4_substep_plan(0.2, 1.0)[1] is False
+assert module.rk4_substep_plan(0.25, 200.0) == (16, True)
+assert module.rk4_substep_plan(0.2, 1.0) == (1, False)
 
 # 方势：居中的正方形，内部 V=1、外部 0
 module.potential_params[None].strength = 1.0
@@ -427,7 +434,8 @@ class TestFiniteDifferenceWalls(unittest.TestCase):
         try:
             cls.result = subprocess.run(
                 [sys.executable, "-c", _APP_PROBE, app, cls.data],
-                cwd=ROOT, env=env, capture_output=True, text=True, timeout=300,
+                cwd=ROOT, env=env, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=300,
             )
         except subprocess.TimeoutExpired:
             cls.result = None
