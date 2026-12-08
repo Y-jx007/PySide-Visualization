@@ -96,7 +96,7 @@ python app_runner.py "apps/Fractals/Mandelbrot.py"
 | 应用 | 内容 |
 |---|---|
 | **Nonlinear** | 非线性光学：空间自聚焦、时间孤子、倍频/和频/差频、四波混频 |
-| **Schrödinger** | 二维量子波包演化（RK4） |
+| **Schrödinger** | 二维量子波包：SSFM 谱方法 / RK4，Dirichlet、Neumann 硬墙 |
 | **Turing** | Gray–Scott 反应扩散 |
 | **Euler–Bernoulli** | 悬臂梁有限元，超材料强度即断裂 |
 | **Liénard–Wiechert** | 变速圆周电荷的真实推迟辐射场 |

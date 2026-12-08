@@ -128,7 +128,7 @@ APPS = [
     },
     {
         "title": "Schrödinger",
-        "description": "Runge-Kutta 模拟二维量子波包演化过程",
+        "description": "二维量子波包演化：SSFM 谱方法 / RK4 有限差分，可选 Dirichlet、Neumann 硬墙",
         "path": "Physics/Schrödinger.py",
         "friendly": "薛定谔方程",
         "category": "Physics",

@@ -47,6 +47,24 @@ CPU 参考解 `trace_kerr` 仍使用 BL 分离方程；GPU 与 CPU 结果用于�
   旧的 14 参数预设自动补 0，行为不变。
 - 自动搜索默认随机参数 + 随机画笔作画，不从小扰动开始；支持 `--mode mutate`。
 
+## Schrödinger 的分裂步傅里叶与硬墙边界
+
+- `support/physics/schrodinger_ssfm.py` 用分裂步傅里叶（Strang）推进
+  i∂ψ/∂t = (-∇² + V)ψ：势能半步在实空间做，动能在 k 空间里精确乘
+  exp(-ik²dt)。GPU 走 torch 的 cuFFT（complex64），没有 CUDA 时回退 NumPy。
+- 硬墙边界用镜像网格实现：把 N×M 的矩形按奇/偶方式镜像成 2N×2M 的周期格，
+  再做普通 FFT。奇镜像对应 Dirichlet（墙上 ψ = 0），偶镜像对应 Neumann
+  （墙上 ∂ψ/∂n = 0）。对盒子的 sin/cos 本征模这个网格是精确的，所以动能一步
+  没有色散误差；墙落在最外圈样本之外半格处。
+- 势能也要偶镜像，否则奇/偶对称性会被破坏；V 改了才重建半步相位。
+- 代价是四倍网格：1080×540 在 RTX 4060 上一对 FFT 约 0.8 ms，12 步/帧约
+  17 ms。complex64 的 cuFFT 每步会丢 ~2e-7 的模，`renormalize()` 每帧把总
+  概率拉回初值（修正量 1e-5 量级），状态栏的 |ψ|² 因此保持稳定。
+- 应用侧的 RK4 仍然用五点差分；Neumann 通过镜像 ghost 值（边界样本 = 邻点）
+  实现，Dirichlet 则把最外圈固定为 0。两种推进器切换时当前波函数会带过去。
+- 回归测试 `tests/test_schrodinger_ssfm.py`：本征模对照解析相位、酉性、
+  波包撞墙反射、两条后端一致，并在子进程里验证 RK4 的边界 kernel。
+
 ## 启动与导入优化
 
 - 每个应用只导入自己需要的层：`qt_base`、`numpy_base`、`taichi_base`、

@@ -1,10 +1,14 @@
+import threading
+
 from common.qt_base import (FPSCounter, QComboBox, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMainWindow,
                             QMessageBox, QOpenGLWidget, QPushButton, QScrollArea, QSizePolicy, QTextEdit, QTimer,
-                            QVBoxLayout, QWidget, Qt, LabeledSlider, math, run_app)
+                            QVBoxLayout, QWidget, Qt, LabeledSlider, Signal, math, run_app)
 from common.numpy_base import (np)
 from common.taichi_base import (ti, tm)
 from common.opengl_base import (GL_CLAMP_TO_EDGE, GL_COLOR_BUFFER_BIT, GL_LINEAR, GL_NEAREST, GL_QUADS, GL_RGBA, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_UNSIGNED_BYTE, glBegin, glBindTexture, glClear, glEnable, glEnd, glGenTextures, glTexCoord2f, glTexImage2D, glTexSubImage2D, glTexParameteri, glVertex2f, glViewport)
 from PySide6.QtWidgets import QDialog
+from support.physics.schrodinger_ssfm import (BC_CODES, BC_LABELS, DIRICHLET, NEUMANN,
+                                              SplitStepSchrodinger, prefetch_torch)
 
 ti.init(arch=ti.gpu, default_fp=ti.f32, kernel_profiler=False, offline_cache=False, advanced_optimization=True)
 
@@ -190,25 +194,44 @@ def psi0(p):
 
 # ── RK4 子步 ──────────────────────────
 @ti.func
-def compute_k(i, j, field, potential):
-    laplacian = field[i+1, j] + field[i-1, j] + field[i, j+1] + field[i, j-1] - 4.0 * field[i, j]
+def compute_k(i, j, field, potential, bc):
+    """五点差分拉普拉斯；Neumann 把最外圈样本当成墙外的 ghost 行。
+
+    bc = 0 (Dirichlet)：最外一圈样本固定为 0，墙上就是波节；
+    bc = 1 (Neumann)：最外一圈样本取邻点的镜像值，边界处 ∂ψ/∂n = 0，
+    因此边界上是波腹。两种情况下墙都贴着视场边缘（相差不到一格）。
+    """
+    left = field[i-1, j]
+    right = field[i+1, j]
+    down = field[i, j-1]
+    up = field[i, j+1]
+    if bc == 1:
+        if i == 1:
+            left = field[i, j]
+        if i == resolution[0] - 2:
+            right = field[i, j]
+        if j == 1:
+            down = field[i, j]
+        if j == resolution[1] - 2:
+            up = field[i, j]
+    laplacian = left + right + down + up - 4.0 * field[i, j]
     return tm.cdiv(-laplacian + potential[i, j] * field[i, j], tm.vec2(0, 1))
 
 @ti.kernel
-def update_psi():
+def update_psi(bc: ti.i32):
     for i, j in ti.ndrange((1, resolution[0]-1), (1, resolution[1]-1)):
         p = ti.Vector([i, j])
         potential_temp[i, j] = potential(p)
-        k1[i, j] = compute_k(i, j, psi, potential_temp)
+        k1[i, j] = compute_k(i, j, psi, potential_temp, bc)
         y_temp1[i, j] = psi[i, j] + 0.5 * simulation_params[None].time_step * k1[i, j]
     for i, j in ti.ndrange((1, resolution[0]-1), (1, resolution[1]-1)):
-        k2[i, j] = compute_k(i, j, y_temp1, potential_temp)
+        k2[i, j] = compute_k(i, j, y_temp1, potential_temp, bc)
         y_temp2[i, j] = psi[i, j] + 0.5 * simulation_params[None].time_step * k2[i, j]
     for i, j in ti.ndrange((1, resolution[0]-1), (1, resolution[1]-1)):
-        k3[i, j] = compute_k(i, j, y_temp2, potential_temp)
+        k3[i, j] = compute_k(i, j, y_temp2, potential_temp, bc)
         y_temp3[i, j] = psi[i, j] + simulation_params[None].time_step * k3[i, j]
     for i, j in ti.ndrange((1, resolution[0]-1), (1, resolution[1]-1)):
-        k4[i, j] = compute_k(i, j, y_temp3, potential_temp)
+        k4[i, j] = compute_k(i, j, y_temp3, potential_temp, bc)
         psi[i, j] = psi[i, j] + simulation_params[None].time_step * (
             k1[i, j] + 2.0 * k2[i, j] + 2.0 * k3[i, j] + k4[i, j]) / 6.0
 
@@ -266,6 +289,34 @@ def initialize():
         psi[i, j] = psi0(ti.Vector([i, j]))
 
 @ti.kernel
+def compute_potential_field():
+    """把当前势能写满整张网格：SSFM 需要完整的 V，边缘也要有值。"""
+    for i, j in potential_temp:
+        potential_temp[i, j] = potential(ti.Vector([i, j]))
+
+@ti.kernel
+def apply_walls(bc: ti.i32):
+    """把 ψ 最外一圈样本设成边界条件要求的 ghost 值。
+
+    Neumann：边界样本 = 邻点（边界处法向导数为零，是波腹）；
+    Dirichlet：边界样本归零（边界处是波节）。
+    """
+    for j in range(resolution[1]):
+        if bc == 1:
+            psi[0, j] = psi[1, j]
+            psi[resolution[0] - 1, j] = psi[resolution[0] - 2, j]
+        else:
+            psi[0, j] = tm.vec2(0, 0)
+            psi[resolution[0] - 1, j] = tm.vec2(0, 0)
+    for i in range(resolution[0]):
+        if bc == 1:
+            psi[i, 0] = psi[i, 1]
+            psi[i, resolution[1] - 1] = psi[i, resolution[1] - 2]
+        else:
+            psi[i, 0] = tm.vec2(0, 0)
+            psi[i, resolution[1] - 1] = tm.vec2(0, 0)
+
+@ti.kernel
 def update_custom_potential_field(potential_array: ti.types.ndarray()):
     for i, j in custom_potential_field:
         custom_potential_field[i, j] = potential_array[i, j]
@@ -291,6 +342,8 @@ def cover_texcoords(w, h, dpr, target):
 
 
 class TaichiCanvas(QOpenGLWidget):
+    """OpenGL 画布；推进器可以是 RK4 有限差分或 SSFM 谱方法。"""
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumSize(480, 240)
@@ -298,6 +351,9 @@ class TaichiCanvas(QOpenGLWidget):
         self.texture_id = None
         self._texture_allocated = False
         self._texture_dirty = True
+        self.method = "rk4"
+        self.bc = DIRICHLET
+        self.ssfm = None
         init_hue_lut()
 
     def initializeGL(self):
@@ -310,10 +366,62 @@ class TaichiCanvas(QOpenGLWidget):
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
 
+    # ---------- 推进器 ----------
+    def _field_as_complex(self):
+        """把 Taichi 里的 ψ 取成 (nx, ny) 复数组，只在切换推进器/重置时用。"""
+        raw = psi.to_numpy()
+        return raw[..., 0] + 1j * raw[..., 1]
+
+    def sync_from_taichi(self):
+        """重置波函数之后，把新的初始态交给 SSFM。"""
+        if self.method == "ssfm" and self.ssfm is not None:
+            self.ssfm.set_psi(self._field_as_complex())
+
+    def set_method(self, method, bc):
+        """切换推进器 / 边界；当前波函数带过去，不重算初始波包。"""
+        if method == self.method and bc == self.bc:
+            return
+        if method == "ssfm":
+            created = False
+            if self.ssfm is None:
+                self.ssfm = SplitStepSchrodinger(
+                    resolution, bc=bc, dt=float(simulation_params[None].time_step))
+                self.ssfm.set_potential(potential_temp.to_numpy())
+                created = True
+            if created or self.method != "ssfm":
+                # 把当前场交给 SSFM（新建时从零开始会丢波函数）
+                self.ssfm.set_psi(self._field_as_complex())
+                self.ssfm.set_bc(bc)
+            else:
+                self.ssfm.set_bc(bc)
+        else:
+            if self.ssfm is not None:
+                psi.from_numpy(self.ssfm.psi_components())
+            apply_walls(BC_CODES[bc])
+        self.method = method
+        self.bc = bc
+
+    def set_time_step(self, dt):
+        if self.ssfm is not None:
+            self.ssfm.set_dt(dt)
+
+    def refresh_potential(self):
+        """势能参数变了：重算整张 V，同步给 SSFM。"""
+        compute_potential_field()
+        if self.ssfm is not None:
+            self.ssfm.set_potential(potential_temp.to_numpy())
+
     def update_simulation(self):
-        steps = simulation_params[None].steps_per_frame
-        for _ in range(steps):
-            update_psi()
+        steps = int(simulation_params[None].steps_per_frame)
+        if self.method == "ssfm":
+            self.ssfm.step(steps)
+            self.ssfm.renormalize()
+            psi.from_numpy(self.ssfm.psi_components())
+        else:
+            bc = BC_CODES[self.bc]
+            for _ in range(steps):
+                update_psi(bc)
+            apply_walls(bc)
         visualize()
         self._texture_dirty = True
         self.update()
@@ -359,6 +467,18 @@ class TaichiCanvas(QOpenGLWidget):
 class ControlPanel(QWidget):
     """左侧参数面板：按「势能 / 波包 / 求解器」分组，只显示当前类型相关的参数。"""
 
+    solverChanged = Signal()
+    potentialChanged = Signal()
+    resetRequested = Signal()
+
+    # 求解器 / 边界：(内部 key, 显示名)
+    SOLVER_ITEMS = (("rk4", "RK4 有限差分"), ("ssfm", "SSFM 谱方法"))
+    BOUNDARY_ITEMS = ((DIRICHLET, BC_LABELS[DIRICHLET]),
+                      (NEUMANN, BC_LABELS[NEUMANN]))
+    # 改动这些参数会改变 V；其它滑条只影响初始波包或时间步
+    POTENTIAL_KEYS = ('strength', 'barrier_thickness', 'single_slit_width',
+                      'double_slit_width', 'double_slit_separation', 'radius')
+
     # key: (标签, 最小, 最大, 默认, 格式化)
     SLIDERS = {
         'strength':               ('势能强度', -100, 100, 10, lambda v: f"{v / 10:.1f}"),
@@ -389,6 +509,8 @@ class ControlPanel(QWidget):
         self.labels = {}
         self._custom_code = self.DEFAULT_CODE
         self._custom_ready = False
+        self.method = "rk4"
+        self.bc = DIRICHLET
         self._init_ui()
 
     # ---------- UI ----------
@@ -403,9 +525,9 @@ class ControlPanel(QWidget):
         main.setContentsMargins(2, 0, 2, 0)
 
         main.addWidget(self._build_control_group())
+        main.addWidget(self._build_solver_group())
         main.addWidget(self._build_potential_group())
         main.addWidget(self._build_packet_group())
-        main.addWidget(self._build_solver_group())
         main.addStretch()
 
         scroll.setWidget(content)
@@ -414,6 +536,8 @@ class ControlPanel(QWidget):
         panel_layout.addWidget(scroll)
 
         self.preset_combo.currentIndexChanged.connect(self._on_preset_changed)
+        self.solver_combo.currentIndexChanged.connect(self._on_solver_changed)
+        self.boundary_combo.currentIndexChanged.connect(self._on_solver_changed)
         self.start_pause_btn.clicked.connect(self._toggle_simulation)
         self.reset_btn.clicked.connect(self._on_reset)
         self.edit_potential_btn.clicked.connect(self._open_potential_editor)
@@ -490,12 +614,39 @@ class ControlPanel(QWidget):
 
     def _build_solver_group(self):
         group = QGroupBox("求解器")
+        layout = QVBoxLayout()
+        layout.setSpacing(6)
+
+        # 方法 / 边界：两种边界都是硬墙，区别只在墙上 ψ=0 还是 ∂ψ/∂n=0
+        self.solver_combo = QComboBox()
+        for key, label in self.SOLVER_ITEMS:
+            self.solver_combo.addItem(label, key)
+        self.solver_combo.setToolTip(
+            "SSFM：谱方法，动能精确、无耗散；RK4：原来的五点差分 + 四阶时间推进")
+        self.boundary_combo = QComboBox()
+        for key, label in self.BOUNDARY_ITEMS:
+            self.boundary_combo.addItem(label, key)
+        self.boundary_combo.setToolTip(
+            "Dirichlet：墙上波函数为零（波节）；Neumann：墙上法向导数为零（波腹）")
+        layout.addWidget(self._combo_row("方法", self.solver_combo))
+        layout.addWidget(self._combo_row("边界", self.boundary_combo))
+
         form = QFormLayout()
         form.setSpacing(3)
         for k in ('time_step', 'steps_per_frame'):
             self._add_slider(form, k)
-        group.setLayout(form)
+        layout.addLayout(form)
+
+        group.setLayout(layout)
         return group
+
+    def _combo_row(self, text, combo):
+        row = QWidget()
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.addWidget(QLabel(text + ":"))
+        line.addWidget(combo, 1)
+        return row
 
     def _open_potential_editor(self):
         dlg = PotentialEditor(self._custom_code, self)
@@ -515,6 +666,7 @@ class ControlPanel(QWidget):
         update_custom_potential_field(values)
         self._custom_code = code
         self._custom_ready = True
+        self.potentialChanged.emit()
         return None
 
     def _build_stats_group(self):
@@ -559,6 +711,8 @@ class ControlPanel(QWidget):
             potential_params[None].radius = float(value)
         elif key == "barrier_thickness":
             potential_params[None].barrier_thickness = float(value)
+        if key in self.POTENTIAL_KEYS:
+            self.potentialChanged.emit()
 
     # ---------- 事件 ----------
     def _on_preset_changed(self, idx):
@@ -567,9 +721,16 @@ class ControlPanel(QWidget):
             box.setVisible(k == idx)
         if idx == 3 and not self._custom_ready:
             self._compile_and_upload(self._custom_code)
+        self.potentialChanged.emit()
+
+    def _on_solver_changed(self, _index=0):
+        self.method = self.solver_combo.currentData()
+        self.bc = self.boundary_combo.currentData()
+        self.solverChanged.emit()
 
     def _on_reset(self):
         initialize()
+        self.resetRequested.emit()
         lbl = getattr(self, "lbl_time", None)
         if lbl is not None:
             lbl.setText("模拟时间 0.0")
@@ -620,7 +781,7 @@ class PotentialEditor(QDialog):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("薛定谔方程模拟 – 自定义势能版")
+        self.setWindowTitle("薛定谔方程模拟 – 谱方法 / 有限差分")
         # 面板 330 + 左右边距 12；画布随窗口伸缩（默认接近 2:1）
         self.setGeometry(100, 100, 330 + 12 + 960, 505)
 
@@ -636,31 +797,71 @@ class MainWindow(QMainWindow):
         custom_potential_field.fill(0.0)
 
         self.control_panel = ControlPanel()
+        compute_potential_field()          # 面板写入了默认参数，先把整张 V 算出来
         self.canvas = TaichiCanvas()
 
         main_layout.addWidget(self.control_panel)
         main_layout.addWidget(self.canvas, 1)
 
+        self.control_panel.solverChanged.connect(self._on_solver_changed)
+        self.control_panel.potentialChanged.connect(self._on_potential_changed)
+        self.control_panel.resetRequested.connect(self._on_reset)
+
         # 统计放在状态栏，面板就不用为了三行数字挤压参数区
         bar = self.statusBar()
         bar.setSizeGripEnabled(False)
+        self.lbl_method = QLabel(self._method_text())
         self.lbl_time = QLabel("模拟时间 0.0")
         self.lbl_norm = QLabel("归一化 –")
         self.lbl_fps = QLabel("帧率 –")
-        for w in (self.lbl_time, self.lbl_norm, self.lbl_fps):
+        for w in (self.lbl_method, self.lbl_time, self.lbl_norm, self.lbl_fps):
             bar.addWidget(w)
             bar.addWidget(QLabel("  "))
         self.control_panel.lbl_time = self.lbl_time
 
         self._sim_time = 0.0
+        self._applied_dt = float(simulation_params[None].time_step)
         self.fps_counter = FPSCounter()
 
         self.timer = QTimer()
         self.timer.timeout.connect(self._update_simulation)
         self.timer.start(16)
 
+        # 第一次切到 SSFM 要 import torch（约 2 s）。空闲时先在后台导进来，
+        # 别让用户在点下拉框的瞬间干等。
+        self._prefetch_timer = QTimer(self)
+        self._prefetch_timer.setSingleShot(True)
+        self._prefetch_timer.timeout.connect(self._prefetch_fft)
+        self._prefetch_timer.start(2500)
+
+    def _method_text(self):
+        panel = self.control_panel
+        name = "SSFM" if panel.method == "ssfm" else "RK4"
+        return f"{name} · {BC_LABELS[panel.bc]}"
+
+    def _on_solver_changed(self):
+        self.canvas.set_method(self.control_panel.method, self.control_panel.bc)
+        self.lbl_method.setText(self._method_text())
+        if self.canvas.ssfm is not None and self.canvas.ssfm.backend == "numpy":
+            self.statusBar().showMessage(
+                "没有可用的 CUDA：SSFM 走 NumPy 回退，1080×540 会明显变慢", 8000)
+
+    def _on_potential_changed(self):
+        self.canvas.refresh_potential()
+
+    def _on_reset(self):
+        self._sim_time = 0.0
+        self.canvas.sync_from_taichi()
+
+    def _prefetch_fft(self):
+        threading.Thread(target=prefetch_torch, name="ssfm-prefetch", daemon=True).start()
+
     def _update_simulation(self):
         panel = self.control_panel
+        dt = float(simulation_params[None].time_step)
+        if dt != self._applied_dt:
+            self.canvas.set_time_step(dt)
+            self._applied_dt = dt
         if panel.simulation_running:
             self.canvas.update_simulation()
             self._sim_time += (simulation_params[None].steps_per_frame
@@ -674,6 +875,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.timer.stop()
+        self._prefetch_timer.stop()
         event.accept()
 
 
