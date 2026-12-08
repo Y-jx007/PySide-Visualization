@@ -209,9 +209,16 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertIn("MR 漂移", self.window.readout_label.text())
 
     def test_coupled_phase_view_renders(self):
+        self.window.preset_combo.setCurrentText("单束")
         self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
         self.window.view_combo.setCurrentText("相位 A₁")
         self.assertIsNotNone(self.window.canvas.image())
+        self.window.canvas._render_coupled()
+        lo, hi = self.window.phase_strip.lo, self.window.phase_strip.hi
+        self.assertTrue(np.isfinite(lo) and np.isfinite(hi))
+        self.assertLess(lo, hi)
+        colour = self.window.canvas.image().pixelColor(320, 320)
+        self.assertGreater(colour.red() + colour.green() + colour.blue(), 60)
 
     def test_space_subprocess_back_to_single(self):
         self.window.space_process_combo.setCurrentText("双场倍频（x–y）")

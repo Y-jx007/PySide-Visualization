@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """Nonlinear optics in one window: three regimes of the same idea.
 
     space  i psi_t = -1/2 lap(psi) - |psi|^2 psi     (self-focusing, filaments)
@@ -36,7 +36,8 @@ MODES = ("空间自聚焦", "时间孤子", "调频")
 SPACE_PROCESSES = ("单场自聚焦", "双场倍频（x–y）")
 SINGLE_VIEWS = ("场", "动量谱")
 COUPLED_VIEWS = ("基频", "倍频", "总强度", "相位 A₁", "相位 A₂")
-PHASE_MASK = 0.02          # 相位图里低于峰值 2% 的像素填纸色
+PHASE_LUT_SIZE = 720
+PHASE_GAIN = 1.5           # Oklab 相位色按 |A|/max 调制，和 Schrödinger 一致
 
 MIX_HTML = {
     "孪生光束": (
@@ -132,15 +133,33 @@ _PHASE_LUT = None
 
 
 def phase_lut():
-    """Cyclic hue table for phase images; built once."""
+    """Oklab hue ramp (L=0.8, chroma=0.4), the same one the Schrödinger app uses."""
     global _PHASE_LUT
     if _PHASE_LUT is None:
-        import colorsys
-        table = np.zeros((256, 3), dtype=np.uint8)
-        for i in range(256):
-            r, g, b = colorsys.hsv_to_rgb(i / 256.0, 0.72, 0.88)
-            table[i] = (int(r * 255), int(g * 255), int(b * 255))
-        _PHASE_LUT = table
+        angle = np.linspace(0.0, 2.0 * np.pi, PHASE_LUT_SIZE, endpoint=False)
+        light = np.full_like(angle, 0.8)
+        a = 0.4 * np.cos(angle)
+        b = 0.4 * np.sin(angle)
+        lms = np.stack([
+            light + 0.3963377774 * a + 0.2158037573 * b,
+            light - 0.1055613458 * a - 0.0638541728 * b,
+            light - 0.0894841775 * a - 1.2914855480 * b,
+        ], axis=1)
+        lms3 = lms ** 3
+        rgb = np.stack([
+            4.0767416621 * lms3[:, 0] - 3.3077115913 * lms3[:, 1]
+            + 0.2309699292 * lms3[:, 2],
+            -1.2684380046 * lms3[:, 0] + 2.6097574011 * lms3[:, 1]
+            - 0.3413193965 * lms3[:, 2],
+            -0.0041960863 * lms3[:, 0] - 0.7034186147 * lms3[:, 1]
+            + 1.7076147010 * lms3[:, 2],
+        ], axis=1)
+        srgb = np.where(
+            rgb <= 0.0031308,
+            12.92 * rgb,
+            1.055 * np.power(np.clip(rgb, 0.0, None), 1.0 / 2.4) - 0.055,
+        )
+        _PHASE_LUT = np.clip(srgb * 255.0, 0.0, 255.0).astype(np.uint8)
     return _PHASE_LUT
 
 
@@ -393,10 +412,17 @@ class PhaseStrip(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedHeight(34)
+        self.lo = -np.pi
+        self.hi = np.pi
         self.setToolTip(
-            "循环相位色带：−π 到 +π；强度低于峰值 %.0f%% 的区域填纸色。"
-            % (PHASE_MASK * 100.0)
+            "Oklab 循环相位色带；范围自动取光束内 2–98 分位，"
+            "亮度按 |A|/max 调制。"
         )
+
+    def set_range(self, lo, hi):
+        self.lo = float(lo)
+        self.hi = float(hi)
+        self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -415,11 +441,12 @@ class PhaseStrip(QWidget):
         font.setPointSizeF(7.5)
         painter.setFont(font)
         painter.setPen(QColor(110, 110, 110))
-        painter.drawText(QRectF(4, 16, 40, 14), Qt.AlignLeft, "−π")
-        painter.drawText(QRectF(rect.width() - 44, 16, 40, 14),
-                         Qt.AlignRight, "+π")
+        painter.drawText(QRectF(4, 16, 52, 14), Qt.AlignLeft,
+                         "%.2f" % self.lo)
+        painter.drawText(QRectF(rect.width() - 56, 16, 52, 14),
+                         Qt.AlignRight, "%.2f" % self.hi)
         painter.drawText(QRectF(4, 16, rect.width() - 8, 14), Qt.AlignCenter,
-                         "相位 −π … +π · I < %.0f%% 遮罩" % (PHASE_MASK * 100))
+                         "相位自动量程 · 亮度 ∝ |A|")
         painter.end()
 
 
@@ -553,7 +580,8 @@ class OpticsCanvas(ArrayCanvas):
     """一个画布，三种模式：场 / 水落图 / 相位匹配图。"""
 
     def __init__(self, window, parent=None):
-        super().__init__(aspect=1.0, minimum=(480, 480), parent=parent)
+        super().__init__(aspect=1.0, minimum=(480, 480), parent=parent,
+                         smooth=False)
         # 固定方形画布：图像按 640×640 出，窗口变大时四周留白，不再假装可扩展。
         self.setFixedSize(640, 640)
         self.setCursor(Qt.CrossCursor)
@@ -586,7 +614,6 @@ class OpticsCanvas(ArrayCanvas):
         self._phase_lut_key = None
         self._r2_torch = None
         self._r2_key = None
-        self._paper_torch = None
 
     def _prepare_torch(self):
         """在窗口出现之前把 torch / cuFFT 全部预热好，运行期不再切换后端。"""
@@ -688,17 +715,31 @@ class OpticsCanvas(ArrayCanvas):
         key = field.device
         if self._phase_lut_torch is None or self._phase_lut_key != key:
             self._phase_lut_torch = torch.as_tensor(
-                phase_lut(), dtype=torch.uint8, device=field.device)
+                phase_lut(), dtype=torch.float32, device=field.device)
             self._phase_lut_key = key
-            self._paper_torch = torch.tensor(
-                [250, 248, 242], dtype=torch.uint8, device=field.device)
-        index = torch.clamp(
-            (torch.angle(field) + np.pi) / (2.0 * np.pi) * 255.0, 0, 255
-        ).to(torch.long)
-        image = self._phase_lut_torch[index]
-        limit = torch.clamp(intensity.max() * PHASE_MASK, min=1e-12)
-        return torch.where((intensity < limit).unsqueeze(-1),
-                           self._paper_torch, image).cpu().numpy()
+        size = self._phase_lut_torch.shape[0]
+        phase = torch.angle(field)
+        mag = torch.sqrt(torch.clamp(intensity, min=0.0))
+        mag = mag / torch.clamp(mag.max(), min=1e-12)
+        values = phase[mag > 0.05]
+        if values.numel() >= 512:
+            sample = values[::8]
+            count = sample.numel()
+            k_lo = max(1, int(0.02 * (count - 1)) + 1)
+            k_hi = max(1, int(0.98 * (count - 1)) + 1)
+            lo = float(torch.kthvalue(sample, k_lo).values)
+            hi = float(torch.kthvalue(sample, k_hi).values)
+        else:
+            lo, hi = -np.pi, np.pi
+        span = max(hi - lo, 0.10)
+        self.window.phase_strip.set_range(lo, hi)
+        index = (torch.clamp((phase - lo) / span, 0.0, 1.0)
+                 * (size - 1)).to(torch.long)
+        rgb = self._phase_lut_torch[index]
+        norm = mag
+        gate = torch.clamp((norm - 0.04) / 0.10, 0.0, 1.0)
+        scale = (torch.clamp(norm * PHASE_GAIN, 0.0, 1.0) * gate).unsqueeze(-1)
+        return (rgb * scale).to(torch.uint8).cpu().numpy()
 
     def _render_coupled_torch(self, sim):
         torch = sim._torch
@@ -749,14 +790,25 @@ class OpticsCanvas(ArrayCanvas):
         view = self.space_view
         if view.startswith("相位"):
             field = a1 if view.endswith("A₁") else a2
-            intensity = np.abs(field) ** 2
-            index_map = np.clip(
-                (np.angle(field) + np.pi) / (2.0 * np.pi) * 255.0, 0, 255
-            ).astype(np.uint8)
-            image = phase_lut()[index_map].copy()
-            image[intensity < max(float(intensity.max()) * PHASE_MASK, 1e-12)] = (
-                250, 248, 242)
-            self.set_array(np.ascontiguousarray(image))
+            phase = np.angle(field)
+            mag = np.abs(field)
+            size = PHASE_LUT_SIZE
+            mask = mag > 0.05 * max(float(mag.max()), 1e-12)
+            if int(mask.sum()) >= 512:
+                sample = phase[mask][::8]
+                lo, hi = np.percentile(sample, [2.0, 98.0])
+            else:
+                lo, hi = -np.pi, np.pi
+            span = max(float(hi - lo), 0.10)
+            self.window.phase_strip.set_range(lo, hi)
+            index_map = (np.clip((phase - lo) / span, 0.0, 1.0)
+                         * (size - 1)).astype(np.int32)
+            rgb = phase_lut()[index_map].astype(np.float32)
+            norm = mag / max(float(mag.max()), 1e-12)
+            gate = np.clip((norm - 0.04) / 0.10, 0.0, 1.0)
+            scale = (np.clip(norm * PHASE_GAIN, 0.0, 1.0) * gate)[..., None]
+            self.set_array(np.ascontiguousarray(
+                np.clip(rgb * scale, 0.0, 255.0).astype(np.uint8)))
             return
         if view == "基频":
             field = i1
@@ -847,7 +899,10 @@ class OpticsCanvas(ArrayCanvas):
         font = painter.font()
         font.setPointSizeF(8.0)
         painter.setFont(font)
-        painter.setPen(QColor(120, 120, 120))
+        phase_view = (self.mode == "空间自聚焦"
+                      and self.space_process.startswith("双场")
+                      and self.space_view.startswith("相位"))
+        painter.setPen(QColor(215, 215, 215) if phase_view else QColor(120, 120, 120))
         rect = self.rect()
         painter.drawText(rect.adjusted(0, 0, -10, -6), Qt.AlignRight | Qt.AlignBottom,
                          horizontal)
