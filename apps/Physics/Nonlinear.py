@@ -412,17 +412,9 @@ class PhaseStrip(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedHeight(34)
-        self.lo = -np.pi
-        self.hi = np.pi
         self.setToolTip(
-            "Oklab 循环相位色带；范围自动取光束内 2–98 分位，"
-            "亮度按 |A|/max 调制。"
+            "Schrödinger 的 Oklab 相位色带：相位 −π…+π，亮度按 1.5·|A|/max 调制。"
         )
-
-    def set_range(self, lo, hi):
-        self.lo = float(lo)
-        self.hi = float(hi)
-        self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -441,12 +433,11 @@ class PhaseStrip(QWidget):
         font.setPointSizeF(7.5)
         painter.setFont(font)
         painter.setPen(QColor(110, 110, 110))
-        painter.drawText(QRectF(4, 16, 52, 14), Qt.AlignLeft,
-                         "%.2f" % self.lo)
-        painter.drawText(QRectF(rect.width() - 56, 16, 52, 14),
-                         Qt.AlignRight, "%.2f" % self.hi)
+        painter.drawText(QRectF(4, 16, 40, 14), Qt.AlignLeft, "−π")
+        painter.drawText(QRectF(rect.width() - 44, 16, 40, 14),
+                         Qt.AlignRight, "+π")
         painter.drawText(QRectF(4, 16, rect.width() - 8, 14), Qt.AlignCenter,
-                         "相位自动量程 · 亮度 ∝ |A|")
+                         "相位 −π … +π · 亮度 ∝ |A|")
         painter.end()
 
 
@@ -580,8 +571,7 @@ class OpticsCanvas(ArrayCanvas):
     """一个画布，三种模式：场 / 水落图 / 相位匹配图。"""
 
     def __init__(self, window, parent=None):
-        super().__init__(aspect=1.0, minimum=(480, 480), parent=parent,
-                         smooth=False)
+        super().__init__(aspect=1.0, minimum=(480, 480), parent=parent)
         # 固定方形画布：图像按 640×640 出，窗口变大时四周留白，不再假装可扩展。
         self.setFixedSize(640, 640)
         self.setCursor(Qt.CrossCursor)
@@ -665,6 +655,12 @@ class OpticsCanvas(ArrayCanvas):
                                     self.coupled.to_numpy(1))
         return self._coupled_fields
 
+    def set_coupled_params(self, kappa, detune):
+        """Update the χ² coupling in place: no reset, the running fields continue."""
+        if self.coupled is not None:
+            self.coupled.couplings[0].kappa = float(kappa)
+            self.coupled.couplings[0].detune = float(detune)
+
     def coupled_metrics(self):
         """(eta, MR drift, w1, w2, z) from the last rendered frame, if fresh."""
         if self.coupled is None or self._coupled_metrics is None:
@@ -718,28 +714,15 @@ class OpticsCanvas(ArrayCanvas):
                 phase_lut(), dtype=torch.float32, device=field.device)
             self._phase_lut_key = key
         size = self._phase_lut_torch.shape[0]
-        phase = torch.angle(field)
+        # Schrödinger visualize(): idx = int(phase/(2*pi)*lut) % lut
+        index = ((torch.angle(field) / (2.0 * np.pi) * size)
+                 .to(torch.long) % size)
+        rgb = self._phase_lut_torch[index]
         mag = torch.sqrt(torch.clamp(intensity, min=0.0))
         mag = mag / torch.clamp(mag.max(), min=1e-12)
-        values = phase[mag > 0.05]
-        if values.numel() >= 512:
-            sample = values[::8]
-            count = sample.numel()
-            k_lo = max(1, int(0.02 * (count - 1)) + 1)
-            k_hi = max(1, int(0.98 * (count - 1)) + 1)
-            lo = float(torch.kthvalue(sample, k_lo).values)
-            hi = float(torch.kthvalue(sample, k_hi).values)
-        else:
-            lo, hi = -np.pi, np.pi
-        span = max(hi - lo, 0.10)
-        self.window.phase_strip.set_range(lo, hi)
-        index = (torch.clamp((phase - lo) / span, 0.0, 1.0)
-                 * (size - 1)).to(torch.long)
-        rgb = self._phase_lut_torch[index]
-        norm = mag
-        gate = torch.clamp((norm - 0.04) / 0.10, 0.0, 1.0)
-        scale = (torch.clamp(norm * PHASE_GAIN, 0.0, 1.0) * gate).unsqueeze(-1)
-        return (rgb * scale).to(torch.uint8).cpu().numpy()
+        gate = torch.clamp((mag - 0.005) / 0.030, 0.0, 1.0)
+        scale = (mag * PHASE_GAIN * gate).unsqueeze(-1)
+        return torch.clamp(rgb * scale, 0.0, 255.0).to(torch.uint8).cpu().numpy()
 
     def _render_coupled_torch(self, sim):
         torch = sim._torch
@@ -791,22 +774,14 @@ class OpticsCanvas(ArrayCanvas):
         if view.startswith("相位"):
             field = a1 if view.endswith("A₁") else a2
             phase = np.angle(field)
-            mag = np.abs(field)
             size = PHASE_LUT_SIZE
-            mask = mag > 0.05 * max(float(mag.max()), 1e-12)
-            if int(mask.sum()) >= 512:
-                sample = phase[mask][::8]
-                lo, hi = np.percentile(sample, [2.0, 98.0])
-            else:
-                lo, hi = -np.pi, np.pi
-            span = max(float(hi - lo), 0.10)
-            self.window.phase_strip.set_range(lo, hi)
-            index_map = (np.clip((phase - lo) / span, 0.0, 1.0)
-                         * (size - 1)).astype(np.int32)
+            index_map = ((phase / (2.0 * np.pi) * size)
+                         .astype(np.int64) % size)
             rgb = phase_lut()[index_map].astype(np.float32)
-            norm = mag / max(float(mag.max()), 1e-12)
-            gate = np.clip((norm - 0.04) / 0.10, 0.0, 1.0)
-            scale = (np.clip(norm * PHASE_GAIN, 0.0, 1.0) * gate)[..., None]
+            mag = np.abs(field)
+            mag = mag / max(float(mag.max()), 1e-12)
+            gate = np.clip((mag - 0.005) / 0.030, 0.0, 1.0)
+            scale = (mag * PHASE_GAIN * gate)[..., None]
             self.set_array(np.ascontiguousarray(
                 np.clip(rgb * scale, 0.0, 255.0).astype(np.uint8)))
             return
@@ -946,10 +921,6 @@ class MainWindow(LabWindow):
         self.paused = False
         self._frames = 0
         self._fps_clock = time.perf_counter()
-        self._coupled_apply_timer = QTimer(self)
-        self._coupled_apply_timer.setSingleShot(True)
-        self._coupled_apply_timer.setInterval(200)
-        self._coupled_apply_timer.timeout.connect(self.apply_coupled_params)
         self.init_ui()
         self.setMinimumSize(1000, 720)
         self.resize(1000, 720)
@@ -1071,22 +1042,15 @@ class MainWindow(LabWindow):
         self.delta_k_slider = LabeledSlider(
             "相位失配 Δk", -200, 200, 0, formatter=lambda v: "%+.1f" % (v / 10.0)
         )
-        self.delta_k_slider.valueChanged.connect(self.on_coupled_pending)
-        self.delta_k_slider.slider.sliderReleased.connect(self.apply_coupled_params)
+        self.delta_k_slider.valueChanged.connect(self.on_coupled_params)
         self.delta_k_slider.setVisible(False)
         run_layout.addWidget(self.delta_k_slider)
         self.coupling_kappa_slider = LabeledSlider(
             "χ² 耦合 κ", 20, 200, 100, formatter=lambda v: "%.2f" % (v / 100.0)
         )
-        self.coupling_kappa_slider.valueChanged.connect(self.on_coupled_pending)
-        self.coupling_kappa_slider.slider.sliderReleased.connect(
-            self.apply_coupled_params)
+        self.coupling_kappa_slider.valueChanged.connect(self.on_coupled_params)
         self.coupling_kappa_slider.setVisible(False)
         run_layout.addWidget(self.coupling_kappa_slider)
-        self.pending_note = QLabel("拖动中：松手后重置")
-        self.pending_note.setStyleSheet("color: #6e6e6e; font-size: 10px;")
-        self.pending_note.setVisible(False)
-        run_layout.addWidget(self.pending_note)
         self.log_check = QCheckBox("对数强度（−30 dB）")
         self.log_check.setChecked(False)
         self.log_check.setToolTip("线性档只看主瓣；对数档把 30 dB 内的辐射环压进色阶。")
@@ -1355,26 +1319,18 @@ class MainWindow(LabWindow):
         self.delta_k_slider.setVisible(coupled)
         self.coupling_kappa_slider.setVisible(coupled)
         self.log_check.setEnabled(True)
-        self.pending_note.setVisible(False)
         self._update_phase_strip()
         if self.mode == "空间自聚焦":
             self.reset_space()
 
-    def on_coupled_pending(self, _value=None):
-        """拖动中只更新数值；松手（或键盘调整 200 ms）后才重建双场。"""
-        if not self.canvas.space_process.startswith("双场"):
-            return
-        self.pending_note.setVisible(True)
-        if (self.delta_k_slider.slider.isSliderDown()
-                or self.coupling_kappa_slider.slider.isSliderDown()):
-            return
-        self._coupled_apply_timer.start()
-
-    def apply_coupled_params(self):
-        self._coupled_apply_timer.stop()
-        self.pending_note.setVisible(False)
-        if self.canvas.space_process.startswith("双场"):
-            self.reset_space()
+    def on_coupled_params(self, _value=None):
+        """Δk/κ 实时写入耦合项，不重置 A1/A2，也不打断传播。"""
+        if (self.canvas.space_process.startswith("双场")
+                and self.canvas.coupled is not None):
+            self.canvas.set_coupled_params(self.coupling_kappa(), self.delta_k())
+            if self.mode == "空间自聚焦":
+                self.canvas.render_frame()
+                self.update_readout()
 
     def _update_phase_strip(self):
         visible = (self.mode == "空间自聚焦"

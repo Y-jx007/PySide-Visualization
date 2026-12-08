@@ -214,9 +214,6 @@ class TestNonlinearWindow(unittest.TestCase):
         self.window.view_combo.setCurrentText("相位 A₁")
         self.assertIsNotNone(self.window.canvas.image())
         self.window.canvas._render_coupled()
-        lo, hi = self.window.phase_strip.lo, self.window.phase_strip.hi
-        self.assertTrue(np.isfinite(lo) and np.isfinite(hi))
-        self.assertLess(lo, hi)
         colour = self.window.canvas.image().pixelColor(320, 320)
         self.assertGreater(colour.red() + colour.green() + colour.blue(), 60)
 
@@ -237,14 +234,14 @@ class TestNonlinearWindow(unittest.TestCase):
         self.window.view_combo.setCurrentText("基频")
         self.assertTrue(self.window.phase_strip.isHidden())
 
-    def test_coupled_slider_waits_for_release(self):
+    def test_coupled_slider_applies_live(self):
         self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
         self.window.canvas.coupled.step(5)
         z = self.window.canvas.coupled.z
         self.window.delta_k_slider.setValue(50)
+        self.assertAlmostEqual(
+            self.window.canvas.coupled.couplings[0].detune, 5.0, places=9)
         self.assertEqual(self.window.canvas.coupled.z, z)
-        self.window.apply_coupled_params()
-        self.assertEqual(self.window.canvas.coupled.z, 0.0)
 
 
 if __name__ == "__main__":
