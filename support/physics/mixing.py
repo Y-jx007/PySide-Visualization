@@ -80,9 +80,9 @@ class SFGMap:
                 kappa=self.kappa, pump=self.seed2,
             )
             self.map = history.T
-            # 共轭转换率 = |a4|^2 / |a3(0)|^2（<=1，和种子大小无关）；
-            # 旧版直接把 |a4|^2 当"增益"，数值随内部种子比任意变化。
-            self._exit = np.clip(np.abs(a4) ** 2 / _FWM_SEED ** 2, 0.0, 1.0)
+            # 共轭/探针 = |a4|^2 / |a3(0)|^2；未耗尽泵浦会供能，所以它可以
+            # 超过 1（探针被放大）。这个模型守恒的是 |a3|^2 - |a4|^2。
+            self._exit = np.abs(a4) ** 2 / _FWM_SEED ** 2
             return self.map
         if self.branch == "差频":
             a1, a2, a3, history = propagate_dfg(
@@ -101,7 +101,7 @@ class SFGMap:
         return self.map
 
     def efficiency(self):
-        """Exit-face number: signal/idler photon flux, or FWM conversion (0..1)."""
+        """Exit-face number: signal/idler photon flux, or FWM |A4|^2/|A3(0)|^2."""
         return self._exit
 
     def peak(self):
@@ -167,11 +167,13 @@ def fwm_conjugate(delta_k, length=2.0, samples=200, kappa=1.0, pump=0.6,
                   seed=_FWM_SEED):
     """Conjugate amplitude |A4(L)| / |A3(0)| when only the probe is seeded.
 
-    Returns a number in [0, 1] (|A3|^2 + |A4|^2 is conserved here).  It is
-    *not* the parametric amplitude gain: at zero mismatch the XPM term
-    (2*kappa*P^2) cancels the coupling (kappa*P^2), so the probe gain only
-    slightly exceeds 1.  Seeding A4 with seed*1e-3 and dividing by it -- the
-    old behaviour -- produced a seed-dependent "gain" in the hundreds.
+    The undepleted pump supplies energy, so the squared ratio can exceed 1:
+    the conserved quantity of this two-mode system is |A3|^2 - |A4|^2, not
+    the sum.  It is *not* the parametric amplitude gain either: at zero
+    mismatch the XPM term (2*kappa*P^2) cancels the coupling (kappa*P^2), so
+    the probe gain only slightly exceeds 1.  Seeding A4 with seed*1e-3 and
+    dividing by it -- the old behaviour -- produced a seed-dependent "gain"
+    in the hundreds.
     """
     detune = np.asarray(delta_k, dtype=float)
     dz = length / float(samples)

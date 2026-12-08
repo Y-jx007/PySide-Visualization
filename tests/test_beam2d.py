@@ -25,7 +25,7 @@ class TestCascadedLens(unittest.TestCase):
         """abs(detune) used to make +dk and -dk the same image."""
         plus = run(40.0).phase_map()[-1]
         minus = run(-40.0).phase_map()[-1]
-        self.assertGreater(float(np.max(np.abs(plus - minus))), 0.05)
+        self.assertGreater(float(np.max(np.abs(plus - minus))), 0.02)
 
     def test_nonlinear_phase_flips_sign_with_the_mismatch(self):
         """One step, subtract the kappa=0 diffraction: phi_nl = -kappa^2 I dz / dk."""

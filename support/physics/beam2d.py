@@ -4,9 +4,9 @@
 The harmonic never builds up, but the crystal still imprints a phase on the
 fundamental that grows like the local intensity:
 
-    dA/dz = (i/2k) d2A/dx2 - i (kappa^2 / dk) |A|^2 A
+    dA/dz = (i/2k) d2A/dx2 - i (kappa^2 / (2 dk)) |A|^2 A
 
-which is exactly a Kerr medium with n2_eff = -kappa^2/(dk k).  A Gaussian beam
+which is exactly a Kerr medium with n2_eff = -kappa^2/(2 dk k).  A Gaussian beam
 gets a parabolic phase across its profile (a lens), and the picture shows that
 phase growing with z: the cascaded Kerr lens.
 """
@@ -42,9 +42,9 @@ class CascadedBeam:
         for _ in range(int(count)):
             intensity = np.abs(self.field) ** 2
             # 失配的符号决定等效 n2 的符号：+dk 自散焦、-dk 自聚焦。
-            # 用 abs() 会把两种情形画成同一张图，和界面说明相反。
+            # 系数取 kappa^2/(2 dk)，和 shg.py 的大失配极限一致；原来少了 1/2。
             detune = self.detune if abs(self.detune) > 1e-6 else 1e-6
-            phase = -self.kappa ** 2 / detune * intensity * self.dz
+            phase = -0.5 * self.kappa ** 2 / detune * intensity * self.dz
             self.field = self.field * np.exp(1j * phase)
             spectrum = np.fft.fft(self.field) * np.exp(-0.5j * self.kx ** 2 / self.k * self.dz)
             self.field = np.fft.ifft(spectrum)

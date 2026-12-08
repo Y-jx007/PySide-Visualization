@@ -15,6 +15,7 @@ from support.physics.mixing import (  # noqa: E402
     SFGMap,
     cascaded_phase_shift,
     fwm_conjugate,
+    propagate_fwm,
     propagate_sfg,
 )
 
@@ -53,13 +54,21 @@ class TestSumFrequency(unittest.TestCase):
 
 class TestFourWaveMixing(unittest.TestCase):
     def gain(self, detune, pump=0.6, kappa=1.0, length=2.0):
-        """Conjugate amplitude |A4(L)|/|A3(0)|, in 0..1 (not a dB gain)."""
+        """Conjugate amplitude |A4(L)|/|A3(0)| (can exceed 1 with gain)."""
         return float(fwm_conjugate(np.array([float(detune)]), pump=pump,
                                    kappa=kappa, length=length)[0])
 
     def test_phase_matched_conjugate_is_converted(self):
         self.assertGreater(self.gain(0.0), 0.5)
-        self.assertLessEqual(self.gain(0.0), 1.0)
+
+    def test_probe_minus_conjugate_is_the_conserved_quantity(self):
+        """|A3|^2 - |A4|^2 is constant; the pump makes the sum grow."""
+        a3, a4, _ = propagate_fwm(np.array([0.0]), length=2.0, samples=2000,
+                                  kappa=1.0, pump=0.6, seed=1e-6)
+        n3 = float(np.abs(a3[0]) ** 2)
+        n4 = float(np.abs(a4[0]) ** 2)
+        self.assertAlmostEqual((n3 - n4) / 1e-12, 1.0, places=6)
+        self.assertGreater((n3 + n4) / 1e-12, 1.1)
 
     def test_mismatch_suppresses_the_conversion(self):
         self.assertGreater(self.gain(0.0), 10.0 * self.gain(30.0))
@@ -114,11 +123,11 @@ class TestPulseSHG(unittest.TestCase):
 
 
 class TestFwmMap(unittest.TestCase):
-    def test_conversion_is_bounded(self):
+    def test_map_reports_a_conjugate_ratio(self):
         model = SFGMap(branch="四波混频")
         peak = model.peak()
         self.assertGreater(peak, 0.1)
-        self.assertLessEqual(peak, 1.0)
+        self.assertTrue(np.isfinite(peak))
 
 
 
