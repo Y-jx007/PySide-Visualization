@@ -90,6 +90,13 @@ def potential_func(x, y, width={width}, height={height}):
                         potential_values[i, j] = float(potential_func(X[i, j], Y[i, j]))
                     except Exception as exc:
                         return None, f"x={X[i, j]:.1f}, y={Y[i, j]:.1f} 处求值失败: {exc}"
+            # float(nan) / float(inf) 不会抛异常，得单独查：非有限的 V
+            # 会污染波函数，也会让 |V|max 和 RK4 子步失去意义。
+            invalid = ~np.isfinite(potential_values)
+            if invalid.any():
+                i, j = np.argwhere(invalid)[0]
+                return None, (f"x={X[i, j]:.1f}, y={Y[i, j]:.1f} 处势能不是有限数"
+                              f"（{potential_values[i, j]}）")
             return potential_values, None
         except Exception as e:
             return None, str(e)
@@ -358,6 +365,23 @@ def update_custom_potential_field(potential_array: ti.types.ndarray()):
     for i, j in custom_potential_field:
         custom_potential_field[i, j] = potential_array[i, j]
 
+# ── RK4 步长限制 ─────────────────────
+# RK4 沿虚轴稳定到 |λΔt| = 2√2，但稳定区边缘的振幅衰减很强：
+# |R(iy)|² = 1 - y⁶(8-y²)/576——y=2.6 时只剩 0.34，高频分量一步就被抹掉。
+# 所以子步按「精度」而不是「稳定」来切：y ≤ 1.0 时最高频单步振幅损失 ~1.2%，
+# 默认 dt=0.2、|V|≤1 下正好 2 个子步，仍在 60 fps 预算内。
+RK4_ACCURACY_LIMIT = 1.0
+RK4_SUBSTEP_CAP = 16
+
+
+def rk4_substeps(dt, potential_absmax):
+    """把一步切成多少个子步：λ_max = 8 + |V|max，要求 λ_max·Δt ≤ 1.0。"""
+    limit = RK4_ACCURACY_LIMIT / (8.0 + abs(float(potential_absmax)))
+    if limit <= 0.0:
+        return 1
+    return max(1, min(RK4_SUBSTEP_CAP, int(math.ceil(dt / limit))))
+
+
 # ── OpenGL 渲染画布 ───────────────────────
 def cover_texcoords(w, h, dpr, target):
     """把纹理按「填满视口」的方式裁切，返回 (u0, v0, u1, v1)。
@@ -418,24 +442,26 @@ class TaichiCanvas(QOpenGLWidget):
             self.ssfm.set_psi(self._field_as_complex())
 
     def set_method(self, method, bc):
-        """切换推进器 / 边界；当前波函数带过去，不重算初始波包。"""
+        """切换推进器 / 边界；当前波函数带过去，不重算初始波包。
+
+        只有「真的从 SSFM 切回 RK4」时才把 SSFM 的状态搬回 Taichi。只是改
+        边界（method 仍是 rk4）时，`self.ssfm` 里存的是上一次 SSFM 的旧波函数，
+        搬过来会让画面突然回滚——这里用 was_ssfm 区分。
+        """
         if method == self.method and bc == self.bc:
             return
+        was_ssfm = self.method == "ssfm"
         if method == "ssfm":
-            created = False
             if self.ssfm is None:
                 self.ssfm = SplitStepSchrodinger(
                     resolution, bc=bc, dt=float(simulation_params[None].time_step))
                 self.ssfm.set_potential(potential_temp.to_numpy())
-                created = True
-            if created or self.method != "ssfm":
+            if not was_ssfm:
                 # 把当前场交给 SSFM（新建时从零开始会丢波函数）
                 self.ssfm.set_psi(self._field_as_complex())
-                self.ssfm.set_bc(bc)
-            else:
-                self.ssfm.set_bc(bc)
+            self.ssfm.set_bc(bc)
         else:
-            if self.ssfm is not None:
+            if was_ssfm and self.ssfm is not None:
                 psi.from_numpy(self.ssfm.psi_components())
             # 从 SSFM 的「半格外墙」切回 RK4 的「格点墙」：Dirichlet 的
             # 边界格点必须归零；Neumann 的边界格点本身就是自由度，不动。
@@ -457,16 +483,7 @@ class TaichiCanvas(QOpenGLWidget):
             self.ssfm.set_potential(potential_temp.to_numpy())
 
     def rk4_substeps(self, dt):
-        """RK4 沿虚轴的稳定区间是 |λΔt| ≤ 2√2。
-
-        最硬的模式是五点拉普拉斯（8）再加势能峰值 |V|；超出时把一步切成 m 个
-        子步（物理时间不变），否则强势能 + 大时间步会指数发散。上限 16 只是
-        防止自定义势能写得离谱时把帧率拖死——预设势能的 |V| ≤ 10，m ≤ 2。
-        """
-        limit = 2.6 / (8.0 + self._potential_absmax)
-        if limit <= 0.0:
-            return 1
-        return max(1, min(16, int(math.ceil(dt / limit))))
+        return rk4_substeps(dt, self._potential_absmax)
 
     def update_simulation(self):
         steps = int(simulation_params[None].steps_per_frame)
@@ -895,7 +912,7 @@ class MainWindow(QMainWindow):
         self._sim_time = 0.0
         self._applied_dt = float(simulation_params[None].time_step)
         self._norm_frames = 0
-        self._norm_value = compute_norm()
+        self._norm_value = self._read_norm()
         self._shown_substeps = 1
         self.fps_counter = FPSCounter()
 
@@ -957,8 +974,15 @@ class MainWindow(QMainWindow):
             # |ψ|² 的归约会强制一次 GPU 同步，没必要每帧都做
             self._norm_frames += 1
             if self._norm_frames % 10 == 0:
-                self._norm_value = compute_norm()
+                self._norm_value = self._read_norm()
             self.lbl_norm.setText(f"积分 |ψ|² {self._norm_value:.3e}")
+
+    def _read_norm(self):
+        """按离散方式选范数：RK4 的 Neumann 格点墙要用梯形权重。"""
+        panel = self.control_panel
+        if panel.method == "rk4" and panel.bc == NEUMANN:
+            return compute_norm_trapezoid()
+        return compute_norm()
 
     def closeEvent(self, event):
         self.timer.stop()
@@ -968,11 +992,31 @@ class MainWindow(QMainWindow):
 
 @ti.kernel
 def compute_norm() -> ti.f32:
+    """等权格点和：Dirichlet（边界为零）和 SSFM（半格墙，中点积分）用它。"""
     s = 0.0
     for i, j in psi:
         v = psi[i, j]
         s += v[0] * v[0] + v[1] * v[1]
     # Grid spacing is 1/resolution[1] in both directions.
+    return s / (resolution[1] * resolution[1])
+
+
+@ti.kernel
+def compute_norm_trapezoid() -> ti.f32:
+    """RK4 + Neumann 的自伴范数：边格点权 1/2、角点 1/4。
+
+    格点墙的差分矩阵在等权内积下不对称（L[0,1]=2、L[1,0]=1），
+    乘上梯形权重后才自伴，所以守恒的是这个加权范数，不是等权和。
+    """
+    s = 0.0
+    for i, j in psi:
+        v = psi[i, j]
+        w = 1.0
+        if i == 0 or i == resolution[0] - 1:
+            w *= 0.5
+        if j == 0 or j == resolution[1] - 1:
+            w *= 0.5
+        s += w * (v[0] * v[0] + v[1] * v[1])
     return s / (resolution[1] * resolution[1])
 
 

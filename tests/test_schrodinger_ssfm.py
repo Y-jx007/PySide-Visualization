@@ -198,12 +198,17 @@ class TestValidation(unittest.TestCase):
 #    Dirichlet 的墙在最外圈格点上（sin 在 i=0、N-1 为零），
 #    Neumann 的墙也在格点上（cos 在 i=0、N-1 导数为零，ghost 取镜像）。
 # 2) 存一个自由波包的 RK4 轨迹，给父进程和 SSFM 对照。
+# 3) Neumann 的自伴范数：撞墙后等权和漂移 ~11%，梯形加权只剩 1e-7。
+# 4) 高频保真：近 Nyquist 本征模在自动子步下的一步振幅/相位误差。
+# 5) 求解器状态迁移：RK4 → SSFM → RK4 之后再改边界，波函数不能回滚。
 _APP_PROBE = r'''
 import importlib.util
+import os
 import sys
 
 import numpy as np
 
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 spec = importlib.util.spec_from_file_location("probe", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -211,6 +216,11 @@ spec.loader.exec_module(module)
 nx, ny = module.resolution
 i = np.arange(nx)[:, None]
 j = np.arange(ny)[None, :]
+w_i = np.ones(nx)
+w_i[0] = w_i[-1] = 0.5
+w_j = np.ones(ny)
+w_j[0] = w_j[-1] = 0.5
+TRAPEZOID = (w_i[:, None] * w_j[None, :]).astype(np.float32)
 
 
 def mode(bc, m, n):
@@ -223,6 +233,21 @@ def mode(bc, m, n):
     return buf
 
 
+def norms():
+    raw = module.psi.to_numpy()
+    power = raw[..., 0] ** 2 + raw[..., 1] ** 2
+    return float(power.sum()) / ny ** 2, float((TRAPEZOID * power).sum()) / ny ** 2
+
+
+def field():
+    raw = module.psi.to_numpy()
+    return raw[..., 0] + 1j * raw[..., 1]
+
+
+def load(buf):
+    module.psi.from_numpy(buf)
+
+
 module.init_parameters()
 module.potential_params[None].strength = 0.0
 dt, steps = 0.05, 100
@@ -230,7 +255,7 @@ dt, steps = 0.05, 100
 for bc in (0, 1):
     m, n = 200, 100
     start = mode(bc, m, n)
-    module.psi.from_numpy(start)
+    load(start)
     if bc == 0:
         module.zero_dirichlet_walls()
         raw = module.psi.to_numpy()
@@ -238,8 +263,7 @@ for bc in (0, 1):
         assert np.allclose(raw[:, 0, 0], 0.0, atol=1e-6)
     for _ in range(steps):
         module.update_psi(bc, dt)
-    raw = module.psi.to_numpy()
-    got = raw[..., 0] + 1j * raw[..., 1]
+    got = field()
     lam = 4.0 * np.sin(np.pi * m / (2.0 * (nx - 1))) ** 2 \
         + 4.0 * np.sin(np.pi * n / (2.0 * (ny - 1))) ** 2
     exact = start[..., 0] * np.exp(-1j * lam * dt * steps)
@@ -252,19 +276,83 @@ packet = np.exp(-((i - 0.35 * nx) ** 2 + (j - 0.5 * ny) ** 2) / (2 * 30.0 ** 2))
 start = np.zeros((nx, ny, 2), dtype=np.float32)
 start[..., 0] = packet.real
 start[..., 1] = packet.imag
-module.psi.from_numpy(start)
+load(start)
 module.zero_dirichlet_walls()
 for _ in range(60):
     module.update_psi(0, 0.05)
-raw = module.psi.to_numpy()
-final = raw[..., 0] + 1j * raw[..., 1]
-np.savez(sys.argv[2], start=start, final=final)
+np.savez(sys.argv[2], start=start, final=field())
+
+# Neumann：窄波包撞墙，等权范数漂移，梯形加权范数守恒
+wall_packet = np.exp(-((i - (nx - 30)) ** 2 + (j - 0.5 * ny) ** 2) / (2 * 8.0 ** 2)) \
+    * np.exp(1j * 1.0 * i)
+buf = np.zeros((nx, ny, 2), dtype=np.float32)
+buf[..., 0] = wall_packet.real
+buf[..., 1] = wall_packet.imag
+load(buf)
+plain0, weighted0 = norms()
+for _ in range(750):
+    module.update_psi(1, 0.02)
+plain1, weighted1 = norms()
+plain_drift = abs(plain1 / plain0 - 1.0)
+weighted_drift = abs(weighted1 / weighted0 - 1.0)
+assert plain_drift > 1e-2, ("等权范数本应明显漂移", plain_drift)
+assert weighted_drift < 1e-5, ("梯形加权范数不守恒", weighted_drift)
+
+# RK4 高频保真：近 Nyquist 本征模，一步之后与解析传播子 R(-i y) 对比
+m = nx - 2
+high_mode = np.sin(np.pi * m * i / (nx - 1)) * np.sin(np.pi * 2 * j / (ny - 1))
+buf = np.zeros((nx, ny, 2), dtype=np.float32)
+buf[..., 0] = high_mode
+load(buf)
+module.zero_dirichlet_walls()
+lam = 4.0 * np.sin(np.pi * m / (2.0 * (nx - 1))) ** 2 \
+    + 4.0 * np.sin(np.pi * 2 / (2.0 * (ny - 1))) ** 2
+frame_dt = 0.2
+sub = module.rk4_substeps(frame_dt, 0.0)
+sub_dt = frame_dt / sub
+module.update_psi(0, sub_dt)
+got = field()
+coef = (high_mode * got).sum() / (high_mode * high_mode).sum()
+y = lam * sub_dt
+amplitude = abs(coef)
+phase_error = abs(np.angle(coef) + y)          # 精确相位是 -y
+assert amplitude > 0.9995, ("单步振幅损失过大", amplitude, y)
+assert phase_error < 5e-3, ("单步相位误差过大", phase_error, y)
+
+# 状态迁移：RK4 → SSFM → RK4 之后再改边界，不能把旧 SSFM 状态灌回来
+from PySide6.QtWidgets import QApplication
+
+app = QApplication.instance() or QApplication([])
+window = module.MainWindow()
+window.timer.stop()
+panel = window.control_panel
+panel.solver_combo.setCurrentIndex(panel.solver_combo.findData("ssfm"))
+app.processEvents()
+for _ in range(2):
+    window.canvas.update_simulation()
+panel.solver_combo.setCurrentIndex(panel.solver_combo.findData("rk4"))
+app.processEvents()
+for _ in range(2):
+    window.canvas.update_simulation()
+before = module.psi.to_numpy().copy()
+panel.boundary_combo.setCurrentIndex(panel.boundary_combo.findData("neumann"))
+app.processEvents()
+if np.abs(module.psi.to_numpy() - before).max() > 1e-6:
+    raise AssertionError("改边界时波函数被旧 SSFM 状态覆盖")
+
+# 显示的范数要按离散方式选：RK4 + Neumann 用梯形权重
+power = module.psi.to_numpy()[..., 0] ** 2 + module.psi.to_numpy()[..., 1] ** 2
+expected = float((TRAPEZOID * power).sum()) / ny ** 2
+assert abs(window._read_norm() - expected) < 1e-6, "Neumann 的显示范数不是加权范数"
+window.close()
+app.processEvents()
 print("ok")
 '''
 
 
 class TestFiniteDifferenceWalls(unittest.TestCase):
-    """RK4 的边界位置、自由波包与 SSFM 的对照（都在子进程里跑 Taichi）。"""
+    """RK4 侧的全部检查（子进程里跑 Taichi）：格点墙位置、Neumann 加权范数、
+    高频保真、求解器状态迁移，以及与 SSFM 的自由波包对照。"""
 
     @classmethod
     def setUpClass(cls):
@@ -278,7 +366,7 @@ class TestFiniteDifferenceWalls(unittest.TestCase):
         try:
             cls.result = subprocess.run(
                 [sys.executable, "-c", _APP_PROBE, app, cls.data],
-                cwd=ROOT, env=env, capture_output=True, text=True, timeout=240,
+                cwd=ROOT, env=env, capture_output=True, text=True, timeout=300,
             )
         except subprocess.TimeoutExpired:
             cls.result = None
@@ -287,7 +375,7 @@ class TestFiniteDifferenceWalls(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
-    def test_rk4_eigenmodes_and_wall_positions(self):
+    def test_rk4_probe_checks(self):
         if self.result is None:
             self.skipTest("Taichi 初始化超时")
         self.assertEqual(
