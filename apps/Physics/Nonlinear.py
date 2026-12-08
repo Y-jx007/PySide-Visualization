@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Nonlinear optics in one window: three regimes of the same idea.
 
     space  i psi_t = -1/2 lap(psi) - |psi|^2 psi     (self-focusing, filaments)
@@ -36,6 +36,7 @@ MODES = ("空间自聚焦", "时间孤子", "调频")
 SPACE_PROCESSES = ("单场自聚焦", "双场倍频（x–y）")
 SINGLE_VIEWS = ("场", "动量谱")
 COUPLED_VIEWS = ("基频", "倍频", "总强度", "相位 A₁", "相位 A₂")
+PHASE_MASK = 0.02          # 相位图里低于峰值 2% 的像素填纸色
 
 MIX_HTML = {
     "孪生光束": (
@@ -386,6 +387,42 @@ class BeamStrip(QWidget):
         painter.end()
 
 
+class PhaseStrip(QWidget):
+    """相位色带图例：−π … +π，并说明低强度遮罩。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(34)
+        self.setToolTip(
+            "循环相位色带：−π 到 +π；强度低于峰值 %.0f%% 的区域填纸色。"
+            % (PHASE_MASK * 100.0)
+        )
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        rect = QRectF(self.rect())
+        painter.fillRect(rect, QColor(255, 255, 255))
+        table = np.ascontiguousarray(phase_lut()[None, :, :])
+        width = table.shape[1]
+        image = QImage(table.data, width, 1, 3 * width, QImage.Format_RGB888).copy()
+        band = QRectF(4.0, 3.0, rect.width() - 8.0, 12.0)
+        painter.drawImage(band, image)
+        painter.setPen(QPen(QColor(214, 214, 214), 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(band)
+        font = painter.font()
+        font.setPointSizeF(7.5)
+        painter.setFont(font)
+        painter.setPen(QColor(110, 110, 110))
+        painter.drawText(QRectF(4, 16, 40, 14), Qt.AlignLeft, "−π")
+        painter.drawText(QRectF(rect.width() - 44, 16, 40, 14),
+                         Qt.AlignRight, "+π")
+        painter.drawText(QRectF(4, 16, rect.width() - 8, 14), Qt.AlignCenter,
+                         "相位 −π … +π · I < %.0f%% 遮罩" % (PHASE_MASK * 100))
+        painter.end()
+
+
 class OscillatorPlot(QWidget):
     """P–E 曲线：线性振子 vs 非简谐振子，游标在当前峰值场强上。"""
 
@@ -659,7 +696,7 @@ class OpticsCanvas(ArrayCanvas):
             (torch.angle(field) + np.pi) / (2.0 * np.pi) * 255.0, 0, 255
         ).to(torch.long)
         image = self._phase_lut_torch[index]
-        limit = torch.clamp(intensity.max() * 2e-2, min=1e-12)
+        limit = torch.clamp(intensity.max() * PHASE_MASK, min=1e-12)
         return torch.where((intensity < limit).unsqueeze(-1),
                            self._paper_torch, image).cpu().numpy()
 
@@ -717,7 +754,7 @@ class OpticsCanvas(ArrayCanvas):
                 (np.angle(field) + np.pi) / (2.0 * np.pi) * 255.0, 0, 255
             ).astype(np.uint8)
             image = phase_lut()[index_map].copy()
-            image[intensity < max(float(intensity.max()) * 2e-2, 1e-12)] = (
+            image[intensity < max(float(intensity.max()) * PHASE_MASK, 1e-12)] = (
                 250, 248, 242)
             self.set_array(np.ascontiguousarray(image))
             return
@@ -854,6 +891,10 @@ class MainWindow(LabWindow):
         self.paused = False
         self._frames = 0
         self._fps_clock = time.perf_counter()
+        self._coupled_apply_timer = QTimer(self)
+        self._coupled_apply_timer.setSingleShot(True)
+        self._coupled_apply_timer.setInterval(200)
+        self._coupled_apply_timer.timeout.connect(self.apply_coupled_params)
         self.init_ui()
         self.setMinimumSize(1000, 720)
         self.resize(1000, 720)
@@ -975,15 +1016,22 @@ class MainWindow(LabWindow):
         self.delta_k_slider = LabeledSlider(
             "相位失配 Δk", -200, 200, 0, formatter=lambda v: "%+.1f" % (v / 10.0)
         )
-        self.delta_k_slider.valueChanged.connect(self.on_coupled_params)
+        self.delta_k_slider.valueChanged.connect(self.on_coupled_pending)
+        self.delta_k_slider.slider.sliderReleased.connect(self.apply_coupled_params)
         self.delta_k_slider.setVisible(False)
         run_layout.addWidget(self.delta_k_slider)
         self.coupling_kappa_slider = LabeledSlider(
             "χ² 耦合 κ", 20, 200, 100, formatter=lambda v: "%.2f" % (v / 100.0)
         )
-        self.coupling_kappa_slider.valueChanged.connect(self.on_coupled_params)
+        self.coupling_kappa_slider.valueChanged.connect(self.on_coupled_pending)
+        self.coupling_kappa_slider.slider.sliderReleased.connect(
+            self.apply_coupled_params)
         self.coupling_kappa_slider.setVisible(False)
         run_layout.addWidget(self.coupling_kappa_slider)
+        self.pending_note = QLabel("拖动中：松手后重置")
+        self.pending_note.setStyleSheet("color: #6e6e6e; font-size: 10px;")
+        self.pending_note.setVisible(False)
+        run_layout.addWidget(self.pending_note)
         self.log_check = QCheckBox("对数强度（−30 dB）")
         self.log_check.setChecked(False)
         self.log_check.setToolTip("线性档只看主瓣；对数档把 30 dB 内的辐射环压进色阶。")
@@ -1012,6 +1060,9 @@ class MainWindow(LabWindow):
         self.model_kappa_slider.valueChanged.connect(self.on_model_kappa)
         self.model_kappa_slider.setVisible(False)
         run_layout.addWidget(self.model_kappa_slider)
+        self.phase_strip = PhaseStrip()
+        self.phase_strip.setVisible(False)
+        run_layout.addWidget(self.phase_strip)
         column.addWidget(run_box)
 
         self.micro_box = QGroupBox("微观响应")
@@ -1187,6 +1238,7 @@ class MainWindow(LabWindow):
         self.mode = name
         self.stack.setCurrentIndex(MODES.index(name))
         self.canvas.mode = name
+        self._update_phase_strip()
         self.paused = False
         self.pause_button.setText("暂停")
         self.pause_button.setEnabled(name != "调频")
@@ -1206,6 +1258,7 @@ class MainWindow(LabWindow):
         self.canvas.space_view = name
         if self.mode == "空间自聚焦":
             self.log_check.setEnabled(not name.startswith("相位"))
+            self._update_phase_strip()
             self.canvas.render_frame()
 
     def on_model(self, name):
@@ -1247,12 +1300,32 @@ class MainWindow(LabWindow):
         self.delta_k_slider.setVisible(coupled)
         self.coupling_kappa_slider.setVisible(coupled)
         self.log_check.setEnabled(True)
+        self.pending_note.setVisible(False)
+        self._update_phase_strip()
         if self.mode == "空间自聚焦":
             self.reset_space()
 
-    def on_coupled_params(self, _value=None):
+    def on_coupled_pending(self, _value=None):
+        """拖动中只更新数值；松手（或键盘调整 200 ms）后才重建双场。"""
+        if not self.canvas.space_process.startswith("双场"):
+            return
+        self.pending_note.setVisible(True)
+        if (self.delta_k_slider.slider.isSliderDown()
+                or self.coupling_kappa_slider.slider.isSliderDown()):
+            return
+        self._coupled_apply_timer.start()
+
+    def apply_coupled_params(self):
+        self._coupled_apply_timer.stop()
+        self.pending_note.setVisible(False)
         if self.canvas.space_process.startswith("双场"):
             self.reset_space()
+
+    def _update_phase_strip(self):
+        visible = (self.mode == "空间自聚焦"
+                   and self.canvas.space_process.startswith("双场")
+                   and self.canvas.space_view.startswith("相位"))
+        self.phase_strip.setVisible(visible)
 
     def coupling_kappa(self):
         return self.coupling_kappa_slider.value() / 100.0

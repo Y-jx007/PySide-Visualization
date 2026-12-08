@@ -222,6 +222,23 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertEqual(self.window.view_combo.currentText(), "场")
         self.assertIn("功率", self.window.readout_label.text())
 
+    def test_phase_view_shows_the_colour_legend(self):
+        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.assertTrue(self.window.phase_strip.isHidden())
+        self.window.view_combo.setCurrentText("相位 A₁")
+        self.assertFalse(self.window.phase_strip.isHidden())
+        self.window.view_combo.setCurrentText("基频")
+        self.assertTrue(self.window.phase_strip.isHidden())
+
+    def test_coupled_slider_waits_for_release(self):
+        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.window.canvas.coupled.step(5)
+        z = self.window.canvas.coupled.z
+        self.window.delta_k_slider.setValue(50)
+        self.assertEqual(self.window.canvas.coupled.z, z)
+        self.window.apply_coupled_params()
+        self.assertEqual(self.window.canvas.coupled.z, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
