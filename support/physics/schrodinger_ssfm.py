@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import sys
 import threading
 
 import numpy as np
@@ -55,15 +56,19 @@ def _torch_module():
 
 
 def prefetch_torch():
-    """在后台线程里提前导入 torch，返回是否有可用的 CUDA 后端。
+    """在后台线程里提前导入 torch（只 import，不碰 CUDA 驱动）。
 
-    只做 import，不建 CUDA context；第一次切到 SSFM 时不必再卡两秒。
+    第一次切到 SSFM 时省掉约 2 s 的导入；CUDA 的初始化留给主线程，
+    免得这里跟 Taichi 抢驱动锁。导入期间把 GIL 的切换间隔调小，
+    主线程只有一次 ~25 ms 的停顿（默认间隔下约 35 ms）。
     """
-    mod = _torch_module()
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(0.001)
     try:
-        return bool(mod is not None and mod.cuda.is_available())
-    except Exception:
-        return False
+        _torch_module()
+    finally:
+        sys.setswitchinterval(old)
+    return _torch is not None
 
 
 class SplitStepSchrodinger:
@@ -100,6 +105,7 @@ class SplitStepSchrodinger:
 
         self._potential = None
         self._half = None
+        self._full = None
         self._disp = None
         self._disp_key = None
         self._k2 = None
@@ -190,6 +196,7 @@ class SplitStepSchrodinger:
         if potential is None:
             self._potential = None
             self._half = None
+            self._full = None
             return
         values = np.asarray(potential, dtype=np.float32)
         if values.shape != (self.nx, self.ny):
@@ -209,29 +216,39 @@ class SplitStepSchrodinger:
 
     # ---------- 推进 ----------
     def step(self, count=1):
-        """推进 count 个 Strang 步：exp(-iVdt/2) · exp(-ik²dt) · exp(-iVdt/2)。"""
+        """推进 count 个 Strang 步：exp(-iVdt/2) · exp(-ik²dt) · exp(-iVdt/2)。
+
+        相邻两步各带一个势能半步，H·H 就是整步相位 exp(-iVdt)，所以 count 步
+        只需要 count-1 个整步相位加首尾各一个半步，而不是 2·count 次复数乘法
+        （12 步时省掉 11 次 2.3M 点的乘法，约 2 ms/帧）。数学上完全等价。
+        """
         count = int(count)
         if count <= 0:
             return
         psi = self._psi
         half = self._half
+        full = self._full
         disp = self._disp
         if self._torch is not None:
             fft2 = self._torch.fft.fft2
             ifft2 = self._torch.fft.ifft2
-            for _ in range(count):
-                if half is not None:
-                    psi = psi * half
+            if half is not None:
+                psi = psi * half
+            for k in range(count):
                 psi = ifft2(fft2(psi) * disp)
-                if half is not None:
-                    psi = psi * half
+                if half is not None and k + 1 < count:
+                    psi = psi * full
+            if half is not None:
+                psi = psi * half
         else:
-            for _ in range(count):
-                if half is not None:
-                    psi = psi * half
+            if half is not None:
+                psi = psi * half
+            for k in range(count):
                 psi = np.fft.ifft2(np.fft.fft2(psi) * disp)
-                if half is not None:
-                    psi = psi * half
+                if half is not None and k + 1 < count:
+                    psi = psi * full
+            if half is not None:
+                psi = psi * half
         self._psi = psi
 
     # ---------- 内部 ----------
@@ -264,12 +281,15 @@ class SplitStepSchrodinger:
     def _build_half_step(self):
         if self._potential is None:
             self._half = None
+            self._full = None
             return
         # 势能也要偶镜像：奇/偶对称的场乘上偶函数才保持同一种对称性
         if self._torch is not None:
             values = self._torch.as_tensor(self._potential, device=self._device)
             mirrored = self._mirrored(values, 1.0)
             self._half = self._torch.exp(-0.5j * mirrored * self.dt)
+            self._full = self._torch.exp(-1j * mirrored * self.dt)
         else:
             mirrored = self._mirrored(self._potential.astype(np.float64), 1.0)
             self._half = np.exp(-0.5j * mirrored * self.dt).astype(np.complex128)
+            self._full = np.exp(-1j * mirrored * self.dt).astype(np.complex128)

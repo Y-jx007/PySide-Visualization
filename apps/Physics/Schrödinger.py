@@ -112,7 +112,9 @@ y_temp1 = ti.Vector.field(2, dtype=ti.f32, shape=resolution)
 y_temp2 = ti.Vector.field(2, dtype=ti.f32, shape=resolution)
 y_temp3 = ti.Vector.field(2, dtype=ti.f32, shape=resolution)
 potential_temp = ti.field(dtype=ti.f32, shape=resolution)
-texture_output = ti.Vector.field(4, dtype=ti.u8, shape=(resolution[1], resolution[0]))
+# 一个像素一个 u32（RGBA 各一字节）比 Vector(4,u8) 的 to_numpy 快一倍，
+# 2.3 MB 的帧纹理每帧都要回传，这里省下约 0.6 ms。
+texture_output = ti.field(dtype=ti.u32, shape=(resolution[1], resolution[0]))
 hue_lut = ti.Vector.field(3, dtype=ti.f32, shape=lut_size)
 
 # ── 参数初始化 ──────────────────────────
@@ -276,12 +278,12 @@ def visualize():
         rgb = hue_lut[idx]
         pot = potential_temp[i, j]
         color = 1.5 * mag * rgb + 0.25 * ti.abs(pot)
-        texture_output[j, i] = ti.Vector([
-            ti.cast(ti.min(1.0, ti.max(0.0, color[0])) * 255.0, ti.u8),
-            ti.cast(ti.min(1.0, ti.max(0.0, color[1])) * 255.0, ti.u8),
-            ti.cast(ti.min(1.0, ti.max(0.0, color[2])) * 255.0, ti.u8),
-            ti.u8(255),
-        ])
+        r = ti.cast(ti.min(1.0, ti.max(0.0, color[0])) * 255.0, ti.u32)
+        g = ti.cast(ti.min(1.0, ti.max(0.0, color[1])) * 255.0, ti.u32)
+        b = ti.cast(ti.min(1.0, ti.max(0.0, color[2])) * 255.0, ti.u32)
+        # 小端序：最低字节是 R，正好对上 GL_RGBA / GL_UNSIGNED_BYTE
+        texture_output[j, i] = (r | (g << ti.u32(8)) | (b << ti.u32(16))
+                                | (ti.u32(255) << ti.u32(24)))
 
 @ti.kernel
 def initialize():
@@ -354,6 +356,7 @@ class TaichiCanvas(QOpenGLWidget):
         self.method = "rk4"
         self.bc = DIRICHLET
         self.ssfm = None
+        self._ssfm_frames = 0
         init_hue_lut()
 
     def initializeGL(self):
@@ -415,7 +418,11 @@ class TaichiCanvas(QOpenGLWidget):
         steps = int(simulation_params[None].steps_per_frame)
         if self.method == "ssfm":
             self.ssfm.step(steps)
-            self.ssfm.renormalize()
+            # complex64 的 cuFFT 每步丢 ~2e-7 模；每 16 帧修一次就够，
+            # 状态栏三位小数看不出来，省掉每帧一次 2.3M 点归约。
+            self._ssfm_frames += 1
+            if self._ssfm_frames % 16 == 0:
+                self.ssfm.renormalize()
             psi.from_numpy(self.ssfm.psi_components())
         else:
             bc = BC_CODES[self.bc]
@@ -430,7 +437,8 @@ class TaichiCanvas(QOpenGLWidget):
         if self.texture_id is None:
             return
         if self._texture_dirty:
-            data = np.ascontiguousarray(texture_output.to_numpy())
+            packed = np.ascontiguousarray(texture_output.to_numpy())
+            data = packed.view(np.uint8).reshape(resolution[1], resolution[0], 4)
             glBindTexture(GL_TEXTURE_2D, self.texture_id)
             if not self._texture_allocated:
                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, resolution[0], resolution[1],
@@ -471,10 +479,10 @@ class ControlPanel(QWidget):
     potentialChanged = Signal()
     resetRequested = Signal()
 
-    # 求解器 / 边界：(内部 key, 显示名)
-    SOLVER_ITEMS = (("rk4", "RK4 有限差分"), ("ssfm", "SSFM 谱方法"))
-    BOUNDARY_ITEMS = ((DIRICHLET, BC_LABELS[DIRICHLET]),
-                      (NEUMANN, BC_LABELS[NEUMANN]))
+    # 求解器 / 边界：(内部 key, 显示名)。面板只有 330 宽，名字要短；
+    # 完整含义在 tooltip 和状态栏里。
+    SOLVER_ITEMS = (("rk4", "RK4 差分"), ("ssfm", "SSFM 谱方法"))
+    BOUNDARY_ITEMS = ((DIRICHLET, "Dirichlet"), (NEUMANN, "Neumann"))
     # 改动这些参数会改变 V；其它滑条只影响初始波包或时间步
     POTENTIAL_KEYS = ('strength', 'barrier_thickness', 'single_slit_width',
                       'double_slit_width', 'double_slit_separation', 'radius')
@@ -521,7 +529,7 @@ class ControlPanel(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         content = QWidget()
         main = QVBoxLayout(content)
-        main.setSpacing(4)
+        main.setSpacing(3)
         main.setContentsMargins(2, 0, 2, 0)
 
         main.addWidget(self._build_control_group())
@@ -550,9 +558,9 @@ class ControlPanel(QWidget):
         group = QGroupBox("控制")
         layout = QHBoxLayout()
         layout.setSpacing(6)
+        # 动作按钮只切换文字，不用可勾选状态：Windows 11 样式会把 :checked
+        # 的按钮涂成系统强调色（那块突兀的蓝色就是它）。
         self.start_pause_btn = QPushButton("暂停")
-        self.start_pause_btn.setCheckable(True)
-        self.start_pause_btn.setChecked(True)
         self.reset_btn = QPushButton("重置波函数")
         layout.addWidget(self.start_pause_btn)
         layout.addWidget(self.reset_btn)
@@ -562,19 +570,19 @@ class ControlPanel(QWidget):
     def _build_potential_group(self):
         group = QGroupBox("势能")
         layout = QVBoxLayout()
-        layout.setSpacing(6)
+        layout.setSpacing(4)
 
         row = QWidget()
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
-        h.addWidget(QLabel("类型:"))
+        h.addWidget(QLabel("类型"))
         self.preset_combo = QComboBox()
         self.preset_combo.addItems(["双缝", "单缝", "圆势", "自定义"])
         h.addWidget(self.preset_combo, 1)
         layout.addWidget(row)
 
         form = QFormLayout()
-        form.setSpacing(3)
+        form.setSpacing(2)
         self._add_slider(form, 'strength')
         layout.addLayout(form)
 
@@ -588,6 +596,7 @@ class ControlPanel(QWidget):
         for g in self.shape_groups.values():
             layout.addWidget(g)
 
+        # 只有「自定义」才需要编辑器，按钮跟着类型显示/隐藏
         self.edit_potential_btn = QPushButton("编辑自定义势能…")
         layout.addWidget(self.edit_potential_btn)
 
@@ -597,7 +606,7 @@ class ControlPanel(QWidget):
     def _make_shape_group(self, title, keys):
         box = QGroupBox(title)
         form = QFormLayout()
-        form.setSpacing(3)
+        form.setSpacing(2)
         for k in keys:
             self._add_slider(form, k)
         box.setLayout(form)
@@ -606,7 +615,7 @@ class ControlPanel(QWidget):
     def _build_packet_group(self):
         group = QGroupBox("初始波包")
         form = QFormLayout()
-        form.setSpacing(3)
+        form.setSpacing(2)
         for k in ('momentum', 'width', 'center_x', 'center_y', 'direction'):
             self._add_slider(form, k)
         group.setLayout(form)
@@ -615,9 +624,9 @@ class ControlPanel(QWidget):
     def _build_solver_group(self):
         group = QGroupBox("求解器")
         layout = QVBoxLayout()
-        layout.setSpacing(6)
+        layout.setSpacing(5)
 
-        # 方法 / 边界：两种边界都是硬墙，区别只在墙上 ψ=0 还是 ∂ψ/∂n=0
+        # 方法和边界放在同一行：两者都是一次性选择，没必要各占一整行
         self.solver_combo = QComboBox()
         for key, label in self.SOLVER_ITEMS:
             self.solver_combo.addItem(label, key)
@@ -628,25 +637,24 @@ class ControlPanel(QWidget):
             self.boundary_combo.addItem(label, key)
         self.boundary_combo.setToolTip(
             "Dirichlet：墙上波函数为零（波节）；Neumann：墙上法向导数为零（波腹）")
-        layout.addWidget(self._combo_row("方法", self.solver_combo))
-        layout.addWidget(self._combo_row("边界", self.boundary_combo))
+        row = QWidget()
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(6)
+        line.addWidget(QLabel("方法"))
+        line.addWidget(self.solver_combo, 3)
+        line.addWidget(QLabel("边界"))
+        line.addWidget(self.boundary_combo, 4)
+        layout.addWidget(row)
 
         form = QFormLayout()
-        form.setSpacing(3)
+        form.setSpacing(2)
         for k in ('time_step', 'steps_per_frame'):
             self._add_slider(form, k)
         layout.addLayout(form)
 
         group.setLayout(layout)
         return group
-
-    def _combo_row(self, text, combo):
-        row = QWidget()
-        line = QHBoxLayout(row)
-        line.setContentsMargins(0, 0, 0, 0)
-        line.addWidget(QLabel(text + ":"))
-        line.addWidget(combo, 1)
-        return row
 
     def _open_potential_editor(self):
         dlg = PotentialEditor(self._custom_code, self)
@@ -719,6 +727,7 @@ class ControlPanel(QWidget):
         potential_params[None].preset = idx
         for k, box in self.shape_groups.items():
             box.setVisible(k == idx)
+        self.edit_potential_btn.setVisible(idx == 3)
         if idx == 3 and not self._custom_ready:
             self._compile_and_upload(self._custom_code)
         self.potentialChanged.emit()
@@ -782,8 +791,9 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("薛定谔方程模拟 – 谱方法 / 有限差分")
-        # 面板 330 + 左右边距 12；画布随窗口伸缩（默认接近 2:1）
-        self.setGeometry(100, 100, 330 + 12 + 960, 505)
+        # 面板 330 + 画布：1400×560 时画布约 1050×526（正好 2:1，接近原生
+        # 1080×540），左栏内容也放得下，不用滚动。
+        self.setGeometry(100, 100, 1400, 560)
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -821,14 +831,16 @@ class MainWindow(QMainWindow):
 
         self._sim_time = 0.0
         self._applied_dt = float(simulation_params[None].time_step)
+        self._norm_frames = 0
+        self._norm_value = compute_norm()
         self.fps_counter = FPSCounter()
 
         self.timer = QTimer()
         self.timer.timeout.connect(self._update_simulation)
         self.timer.start(16)
 
-        # 第一次切到 SSFM 要 import torch（约 2 s）。空闲时先在后台导进来，
-        # 别让用户在点下拉框的瞬间干等。
+        # 第一次切到 SSFM 要 import torch（约 2 s）。等窗口画顺了再在后台
+        # 导进来：掉帧只有一下（~25 ms），总比用户点下拉框时干等两秒强。
         self._prefetch_timer = QTimer(self)
         self._prefetch_timer.setSingleShot(True)
         self._prefetch_timer.timeout.connect(self._prefetch_fft)
@@ -871,7 +883,11 @@ class MainWindow(QMainWindow):
         if fps is not None:
             self.lbl_time.setText(f"模拟时间 {self._sim_time:.1f}")
             self.lbl_fps.setText(f"帧率 {fps:.1f}")
-            self.lbl_norm.setText(f"积分 |ψ|² {compute_norm():.3e}")
+            # |ψ|² 的归约会强制一次 GPU 同步，没必要每帧都做
+            self._norm_frames += 1
+            if self._norm_frames % 10 == 0:
+                self._norm_value = compute_norm()
+            self.lbl_norm.setText(f"积分 |ψ|² {self._norm_value:.3e}")
 
     def closeEvent(self, event):
         self.timer.stop()

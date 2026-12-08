@@ -142,6 +142,20 @@ class TestUnitarity(unittest.TestCase):
         solver.step(20)
         self.assertTrue(np.all(np.isfinite(solver.psi_block())))
 
+    def test_grouped_steps_equal_single_steps(self):
+        """step(n) 把相邻的势能半步合并成整步；结果必须与 n 次 step(1) 相同。"""
+        psi, potential = self._packet()
+        grouped = SplitStepSchrodinger(SHAPE, bc=DIRICHLET, dt=0.02, use_torch=False)
+        single = SplitStepSchrodinger(SHAPE, bc=DIRICHLET, dt=0.02, use_torch=False)
+        for solver in (grouped, single):
+            solver.set_psi(psi)
+            solver.set_potential(potential)
+        grouped.step(9)
+        for _ in range(9):
+            single.step(1)
+        np.testing.assert_allclose(
+            grouped.psi_block(), single.psi_block(), atol=1e-12)
+
 
 class TestValidation(unittest.TestCase):
     def test_rejects_bad_inputs(self):
