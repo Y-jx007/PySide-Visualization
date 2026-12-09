@@ -100,7 +100,8 @@ SPACE_SHG_HTML = (
     '<div style="font-size:10px; color:#4a4a4a; margin-top:4px;">'
     "两个频率的二维场：基频一边衍射一边把能量交给倍频；D₂ = D₁/2。</div>"
     '<div style="font-size:10px; color:#4a4a4a; margin-top:2px;">'
-    "视图可切到相位；η 是倍频占的能流份额，右下角同时给 Manley–Rowe 漂移。</div>"
+    "视图可切到相位；η 是倍频占的能流份额，默认每帧 z+0.03，"
+    "要跑一段 z 才明显。</div>"
 )
 
 TIME_HTML = (
@@ -1442,7 +1443,8 @@ class MainWindow(LabWindow):
         self.view_combo.blockSignals(False)
         self.canvas.space_view = views[0]
         self.view_combo.setToolTip(
-            "双场：基频/倍频/总强度/相位（低强度处相位被遮罩）"
+            "双场：基频/倍频各自按 99.5 分位自动归一化，"
+            "早期很弱的倍频也会被拉亮；总强度 = I₁+I₂；相位固定 −π…+π。"
             if coupled else "动量谱是场的二维 FFT（dB），显示被选中的波矢。"
         )
         self.model_combo.setVisible(not coupled)
@@ -1687,9 +1689,16 @@ class MainWindow(LabWindow):
                     w1 = self._beam_width(np.abs(a1) ** 2)
                     w2 = self._beam_width(np.abs(a2) ** 2)
                     z = sim.z
+                eta_pct = eta * 100.0
+                if eta_pct < 0.01:
+                    eta_text = "%.4f" % eta_pct
+                elif eta_pct < 1.0:
+                    eta_text = "%.3f" % eta_pct
+                else:
+                    eta_text = "%.1f" % eta_pct
                 self.readout_label.setText(
-                    "双场倍频 · η %.1f%% · MR 漂移 %.1e · 束宽 %.2f/%.2f · z %.2f"
-                    % (eta * 100.0, mr, w1, w2, z)
+                    "双场倍频 · η %s%% · MR 漂移 %.1e · 束宽 %.2f/%.2f · z %.2f"
+                    % (eta_text, mr, w1, w2, z)
                 )
                 return
             sim = self.canvas.space
