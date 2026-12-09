@@ -1,5 +1,7 @@
+import os
 import threading
 import time
+from functools import lru_cache
 
 from common.lab_window import LabWindow
 from common.mpl_canvas import MplCanvas
@@ -59,6 +61,8 @@ MAX_KERNEL_ELEMENTS = KERNEL_WINDOW * KERNEL_WINDOW
 
 PRESET_FILE = str(DATA_DIR / "lenia_presets.npz")
 _TAICHI_INITIALIZED = False
+# 读失败时记下原因：这时绝不能再 savez 覆盖原文件，否则一次损坏就吞掉整库。
+_PRESET_LOAD_ERROR = None
 
 # ================== 参数元数据 ==================
 PARAM_META = {
@@ -66,11 +70,57 @@ PARAM_META = {
     'num_rings': {'display': '环数',     'slider_range': (1, 6),    'scale': 1.0,  'decimals': 0, 'default': 3},
     'rho':       {'display': 'ρ (中心)', 'slider_range': (0, 100),  'scale': 0.01, 'decimals': 3, 'default': 0.5},
     'omega':     {'display': 'ω (宽度)', 'slider_range': (1, 100),  'scale': 0.01, 'decimals': 3, 'default': 0.15},
-    'mu':        {'display': 'μ',       'slider_range': (0, 500),  'scale': 0.001,'decimals': 3, 'default': 0.156},
-    'sigma':     {'display': 'σ',       'slider_range': (1, 1000), 'scale': 0.0001,'decimals': 4, 'default': 0.0224},
+    # μ/σ 的上限取自 assets/data/lenia_presets.npz 的真实取值（0.808 / 0.367）：
+    # 滑块范围比数据窄，会让「界面显示的」和「实际算的」分家。
+    'mu':        {'display': 'μ',       'slider_range': (0, 1000), 'scale': 0.001,  'decimals': 3, 'default': 0.156},
+    'sigma':     {'display': 'σ',       'slider_range': (1, 4000), 'scale': 0.0001, 'decimals': 4, 'default': 0.0224},
     'dt':        {'display': 'Δt',      'slider_range': (1, 100),  'scale': 0.01, 'decimals': 2, 'default': 0.1},
 }
-BETA_META = {'display': '振幅 β', 'slider_range': (0, 100), 'scale': 0.01, 'decimals': 2, 'default': 1.0, 'count': 6}
+
+# β 可以为负（翻转环相位），资产库里最大到 1.2487；原来的 0..1.0 装不下，
+# 加载后 betas 保留真值、滑块却被夹到 1.0，下一次 on_param 就把动力学改掉了。
+BETA_META = {'display': '振幅 β', 'slider_range': (-1500, 1500), 'scale': 0.001, 'decimals': 2, 'default': 1.0, 'count': 6}
+
+
+def clamp_param(key, value):
+    """把参数夹到界面滑块能表达的范围内。
+
+    预设文件里的数值可以超出滑块范围（旧版本写进去的），那样界面显示一个值、
+    模拟用另一个值。所有入口都过这里，保证「看到的」就是「算的」。
+    """
+    meta = PARAM_META[key]
+    lo, hi = meta['slider_range']
+    lo *= meta['scale']
+    hi *= meta['scale']
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return float(meta['default'])
+    if not np.isfinite(v):
+        return float(meta['default'])
+    return float(min(max(v, lo), hi))
+
+
+def validate_kernel_params(R, num_rings, rho, omega, betas, kernel_type):
+    """统一的参数校验入口：返回可直接建核的 (R, 环数, ρ, ω, β列表, 核类型)。
+
+    β 只做长度/有限性归一化，不夹范围——负振幅是合法语义（反转环相位），
+    夹成 0 会静默改变老预设的动力学。
+    """
+    R = int(round(clamp_param('R', R)))
+    num_rings = int(round(clamp_param('num_rings', num_rings)))
+    rho = clamp_param('rho', rho)
+    omega = max(clamp_param('omega', omega), 1e-4)      # 防止 ω=0 除零
+    kernel_type = int(min(max(int(kernel_type), 0), len(KERNEL_NAMES) - 1))
+    amps = []
+    for b in list(betas)[:BETA_META['count']]:
+        try:
+            v = float(b)
+        except (TypeError, ValueError):
+            v = float(BETA_META['default'])
+        amps.append(v if np.isfinite(v) else float(BETA_META['default']))
+    amps.extend([0.0] * (BETA_META['count'] - len(amps)))
+    return R, num_rings, rho, omega, amps, kernel_type
 
 # 生长函数 / 核函数类型（与 Bert Chan 的 Lenia 原版一致；0 = 本项目早期的高斯环近似，用于兼容旧预设）
 GROWTH_NAMES = ["高斯生长", "四次生长", "梯形生长", "阶跃生长"]
@@ -97,6 +147,12 @@ GROWTH_FORMULAS = (
     "G(u)=1，|u-μ|≤σ；否则 -1",
 )
 KERNEL_ALPHA = 4.0  # 原版 kernel_A
+
+_BACKEND_LABELS = {
+    "torch": "GPU FFT（torch）",
+    "scipy_fft": "SciPy FFT（CPU）",
+    "taichi": "Taichi GPU 直接卷积",
+}
 
 
 def core_profile(r, kernel_type):
@@ -128,6 +184,55 @@ def core_profile(r, kernel_type):
             return 0.0
         return 1.0
     return 0.0
+
+
+def core_profile_array(frac, kernel_type):
+    """core_profile 的向量化版本，逐元素等价（同为 float64 运算，再转 float32）。
+
+    旧实现对 201×201=40401 个点逐个调用 Python 函数，实测 10–22 ms；
+    这里只在有效掩码上算，约 0.2 ms。
+    """
+    out = np.zeros(frac.shape, dtype=np.float64)
+    if kernel_type == 1:      # bump4
+        mask = (frac > 1e-6) & (frac < 1.0 - 1e-6)
+        x = frac[mask]
+        out[mask] = np.exp(KERNEL_ALPHA - KERNEL_ALPHA / (4.0 * x * (1.0 - x)))
+    elif kernel_type == 2:    # quad4
+        mask = frac <= 1.0
+        x = frac[mask]
+        out[mask] = (4.0 * x * (1.0 - x)) ** KERNEL_ALPHA
+    elif kernel_type == 3:    # stpz1/4
+        out[(frac >= 0.25) & (frac <= 0.75)] = 1.0
+    elif kernel_type == 4:    # trap1/5
+        q = 0.2
+        up = (frac >= q) & (frac < 2 * q)
+        mid = (frac >= 2 * q) & (frac <= 1.0 - 2 * q)
+        dn = (frac > 1.0 - 2 * q) & (frac <= 1.0 - q)
+        out[up] = (frac[up] - q) / q
+        out[mid] = 1.0
+        out[dn] = (1.0 - q - frac[dn]) / q
+    elif kernel_type == 5:    # life
+        out[frac < 0.25] = 0.5
+        out[(frac >= 0.25) & (frac <= 0.75)] = 1.0
+    return out
+
+
+@lru_cache(maxsize=6)
+def _kernel_geometry(R, num_rings):
+    """核的几何量只取决于 (R, 环数)，缓存住，避免每次重建都算 201² 次 sqrt。"""
+    center = MAX_KERNEL_RADIUS
+    dy, dx = np.ogrid[-center:center + 1, -center:center + 1]
+    r = np.sqrt(dx * dx + dy * dy) / float(R)
+    ring_idx = np.floor(r * num_rings).astype(np.int32)
+    frac = r * num_rings - ring_idx
+    # r == 1 是核外缘：所有 CoreFunc 在这里都定义为 0。旧实现按 r <= 1 判有效，
+    # 外缘的 ring_idx == num_rings 被 np.clip 折回最后一环、frac 归 0，于是生命类
+    # 核在外缘拿到 0.5（应为 0，实测 12 个像素、核总质量 1.4%）。这里按 r < 1 裁掉。
+    valid = r < 1.0
+    frac.setflags(write=False)
+    ring_idx.setflags(write=False)
+    valid.setflags(write=False)
+    return frac, ring_idx, valid
 
 # ================== 模块级 Taichi 核心（接收字段作为参数） ==================
 @ti.func
@@ -206,10 +311,10 @@ def _step_kernel(state: ti.template(), new_state: ti.template(),
     for i, j in state:
         conv = 0.0
         for k in range(cnt):
-            dx = kernel_dx[k]
-            dy = kernel_dy[k]
-            si = (i + dx) % field_size
-            sj = (j + dy) % field_size
+            dx = kernel_dx[k]          # 列偏移
+            dy = kernel_dy[k]          # 行偏移
+            si = (i + dy) % field_size
+            sj = (j + dx) % field_size
             conv += kernel_vals[k] * state[si, sj]
         new_state[i, j] = state[i, j] + dt * growth_func(conv, mu, sigma, gtype)
         if new_state[i, j] < 0.0:
@@ -221,7 +326,12 @@ def _step_kernel(state: ti.template(), new_state: ti.template(),
 
 # ================== Lenia 模拟封装类 ==================
 class LeniaSimulation:
-    def __init__(self, field_size=256):
+    def __init__(self, field_size=256, backend="auto"):
+        # backend: auto / taichi / scipy_fft / torch
+        # 显式指定只用于跨后端数值测试，正式运行一律 auto。
+        if backend not in ("auto", "taichi", "scipy_fft", "torch"):
+            raise ValueError(f"unknown backend: {backend!r}")
+        self.backend = backend
         # 每个 Simulation 实例创建前重置 Taichi 上下文（单实例模式）；
         # 进程内第一次 init 之前没有运行时可重置，跳过可省一次百毫秒级销毁。
         global _TAICHI_INITIALIZED
@@ -254,7 +364,11 @@ class LeniaSimulation:
         self._torch_state = None
         self._torch_lut = None
         self._torch_conv = None
-        if field_size >= 512:
+        # 状态存储必须跟着后端走：显式指定 scipy_fft/taichi 时不能再建 torch 状态，
+        # 否则 512 以上会出现 random_state() 写 torch、step() 读 Taichi、读回又是
+        # torch 的两套状态分裂（各自都"正常"，合起来是错的）。
+        want_torch = backend == "torch" or (backend == "auto" and field_size >= 512)
+        if want_torch:
             torch_module = _load_torch()
             if torch_module is not None and torch_module.cuda.is_available():
                 self._torch_device = torch_module.device("cuda")
@@ -264,6 +378,12 @@ class LeniaSimulation:
                 )
                 self._torch_state.uniform_(0.0, 1.0)
                 self._torch_conv = TorchFFTConvolver2D(self._torch_device)
+            elif backend == "torch":
+                # 显式要 torch 却没 CUDA：直接失败，不要悄悄退回 Taichi，
+                # 否则测试会以为验证过 torch 路径。
+                raise RuntimeError(
+                    "backend='torch' 需要 torch 与 CUDA；本机不可用，请改用 auto/taichi/scipy_fft"
+                )
 
     def set_lut(self, lut):
         lut = np.ascontiguousarray(lut, dtype=np.uint8)
@@ -307,13 +427,24 @@ class LeniaSimulation:
             return
         _draw_points_batch_kernel(self.state, points, brush_size)
 
-    def step(self, mu: float, sigma: float, dt: float, growth_type: int = 0):
-        # 512/1024 且 CUDA 可用时，状态、FFT、growth 全留在 GPU。
+    def active_backend(self) -> str:
+        """这一步实际会走的计算路径。状态栏和测试共用这一处判断。"""
+        if self.backend != "auto":
+            return self.backend
         if self._torch_state is not None:
+            return "torch"
+        if self.field_size >= 512 and self._kernel_count_py >= 6000:
+            return "scipy_fft"
+        return "taichi"
+
+    def step(self, mu: float, sigma: float, dt: float, growth_type: int = 0):
+        path = self.active_backend()
+        if path == "torch":
+            if self._torch_state is None:      # 只有手改 .backend 才会走到这里
+                raise RuntimeError("torch 后端没有可用的状态（构造时未启用 CUDA）")
             self._step_torch(mu, sigma, dt, growth_type)
             return
-        # 无 torch 时的 CPU FFT 后备路径。
-        if self.field_size >= 512 and self._kernel_count_py >= 6000:
+        if path == "scipy_fft":
             self._step_fft(mu, sigma, dt, growth_type)
             return
         _step_kernel(self.state, self.new_state,
@@ -406,15 +537,9 @@ class LeniaSimulation:
         kernel_type=0 用本项目早期的高斯环（ρ/ω 有含义）；
         1..5 用原版 Lenia 的 CoreFunc（bump4/quad4/stpz1/4/trap1/5/life），此时 ρ/ω 不参与。
         """
-        R = int(R)
-        num_rings = int(num_rings)
-        kernel_type = int(kernel_type)
-        center = MAX_KERNEL_RADIUS
-        dy, dx = np.ogrid[-center:center+1, -center:center+1]
-        r = np.sqrt(dx*dx + dy*dy) / R
-        valid = r <= 1.0
-        ring_idx = np.floor(r * num_rings).astype(int)
-        frac = r * num_rings - ring_idx
+        R, num_rings, rho, omega, betas, kernel_type = validate_kernel_params(
+            R, num_rings, rho, omega, betas, kernel_type)
+        frac, ring_idx, valid = _kernel_geometry(R, num_rings)
         K = np.zeros((KERNEL_WINDOW, KERNEL_WINDOW), dtype=np.float32)
         if kernel_type == 0:
             for i in range(num_rings):
@@ -422,10 +547,10 @@ class LeniaSimulation:
                 if mask.any():
                     K[mask] = betas[i] * np.exp(-(frac[mask] - rho)**2 / (2.0 * omega**2))
         else:
-            prof = np.array([core_profile(float(f), kernel_type) for f in frac.ravel()],
-                            dtype=np.float32).reshape(frac.shape)
+            prof = np.zeros((KERNEL_WINDOW, KERNEL_WINDOW), dtype=np.float32)
+            prof[valid] = core_profile_array(frac[valid], kernel_type)
             if num_rings <= 1:
-                K = np.where(valid, prof, 0.0).astype(np.float32)
+                K = prof
             else:
                 idx = np.clip(ring_idx, 0, num_rings - 1)
                 amp = np.zeros(num_rings, dtype=np.float32)
@@ -433,12 +558,22 @@ class LeniaSimulation:
                     amp[i] = betas[i] if i < len(betas) else 0.0
                 K = (prof * amp[idx]).astype(np.float32)
                 K[~valid] = 0.0
-        total = K.sum()
-        if total < 1e-6:
-            total = 1.0
+        self._install_kernel(K, R)
+
+    def _install_kernel(self, K: np.ndarray, R: int):
+        """把已构好的 201² 核窗口装进 Taichi 字段 / FFT 缓存 / torch 卷积器。
+
+        正式流程只从 update_kernel 进来；跨后端测试要装非对称核时直接调这里。
+        """
+        center = MAX_KERNEL_RADIUS
+        # 用 L1 范数归一化：负 β 是带符号的环振幅，除以有符号和会在
+        # 正负抵消时跳变甚至爆掉；|K| 的和非负且连续，核的符号得以保留。
+        norm = float(np.abs(K).sum())
+        if norm < 1e-6:
+            norm = 1.0
         self.kernel_field.from_numpy(K)
         nonzeros = np.nonzero(K)
-        vals = K[nonzeros] / total
+        vals = K[nonzeros] / norm
         dxs = nonzeros[1] - center
         dys = nonzeros[0] - center
         count = min(len(vals), MAX_KERNEL_ELEMENTS)
@@ -456,9 +591,12 @@ class LeniaSimulation:
         self.kernel_count[None] = count
 
         # 给 1024 大核的 FFT 分支保存归一化核。直接卷积和 FFT 使用同一个核。
+        # FFT 算的是标准循环卷积 conv[p] = Σ K[d]·a[p-d]，而 Lenia 的公式
+        # U(x) = Σ K(y-x)·A(y) = Σ K[d]·A(x+d) 是相关；这里把核旋转 180° 让两者同向。
+        # 核由 f(r) 生成、天然中心对称，所以旋转后逐位不变（老结果不受影响）。
         crop = K[center - R:center + R + 1,
-                 center - R:center + R + 1].copy()
-        crop_sum = float(crop.sum())
+                 center - R:center + R + 1][::-1, ::-1].copy()
+        crop_sum = float(np.abs(crop).sum())
         if crop_sum < 1e-6:
             crop_sum = 1.0
         self._kernel_crop = np.ascontiguousarray(crop / crop_sum, dtype=np.float32)
@@ -677,14 +815,24 @@ class KernelPreview(MplCanvas):
         self.ax = self.figure.add_subplot(111)
         self.ax.axis('off')
         self.fig.subplots_adjust(0, 0, 1, 1)
+        # 只建一次 Image Artist：ax.clear()+imshow() 每次要重建坐标轴和 Artist，
+        # 实测 11.6 ms/次，改成 set_data 后 4.2 ms（余下是 matplotlib 画布地板）。
+        self._image = self.ax.imshow(
+            np.zeros((KERNEL_WINDOW, KERNEL_WINDOW), dtype=np.float32),
+            cmap='cubehelix',
+            extent=[-MAX_KERNEL_RADIUS, MAX_KERNEL_RADIUS,
+                    -MAX_KERNEL_RADIUS, MAX_KERNEL_RADIUS])
+        self._image.set_clim(0.0, 1.0)
 
     def update_preview(self, arr):
-        self.ax.clear()
-        self.ax.imshow(arr, cmap='cubehelix',
-                       extent=[-MAX_KERNEL_RADIUS, MAX_KERNEL_RADIUS,
-                               -MAX_KERNEL_RADIUS, MAX_KERNEL_RADIUS])
-        self.ax.axis('off')
-        self.draw()
+        self._image.set_data(arr)
+        # 旧版每次 imshow 都会按新数据重设色标，这里显式保持同样的自动对比度。
+        lo = float(arr.min())
+        hi = float(arr.max())
+        if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+            lo, hi = 0.0, 1.0
+        self._image.set_clim(lo, hi)
+        self.draw_idle()
 
 
 # ================== 主窗口 ==================
@@ -922,7 +1070,7 @@ class LeniaApp(LabWindow):
             f"{GROWTH_NAMES[gi]}\n{GROWTH_FORMULAS[gi]}"
         )
         self.principle_label.setText(
-            "卷积：U(x) = Σ K(y-x)·A(y) / Σ K(y-x)\n"
+            "卷积：U(x) = Σ K(y-x)·A(y) / Σ |K(y-x)|\n"
             f"核：{KERNEL_FORMULAS[ki]}\n"
             f"生长：{GROWTH_FORMULAS[gi]}\n"
             "更新：A ← clip(A + Δt·G(U), 0, 1)"
@@ -997,9 +1145,10 @@ class LeniaApp(LabWindow):
             slider = QSlider(Qt.Horizontal)
             slider.setRange(*BETA_META['slider_range'])
             slider.setValue(int(self.betas[i] / BETA_META['scale']))
-            slider.valueChanged.connect(self.on_param)
-            value_label = QLabel(f"{self.betas[i]:.2f}")
-            value_label.setFixedWidth(40)
+            # β 只在这根滑块真的被拖动时回写，见 _on_beta_changed。
+            slider.valueChanged.connect(lambda v, idx=i: self._on_beta_changed(idx, v))
+            value_label = QLabel(f"{self.betas[i]:.3f}")
+            value_label.setFixedWidth(48)
             row_layout.addWidget(label)
             row_layout.addWidget(slider, 1)
             row_layout.addWidget(value_label)
@@ -1017,7 +1166,7 @@ class LeniaApp(LabWindow):
             val = getattr(self, key)
             inp.setText(f"{val:.{meta['decimals']}f}")
         for i, lbl in enumerate(self.beta_labels):
-            lbl.setText(f"{self.betas[i]:.2f}")
+            lbl.setText(f"{self.betas[i]:.3f}")
 
     def _frame_interval(self):
         return 16 if getattr(self.sim, "_torch_state", None) is not None else 30
@@ -1033,8 +1182,7 @@ class LeniaApp(LabWindow):
             self.run_btn.setText("暂停")
             self.running = True
             self.statusBar().showMessage(
-                "运行中 · " + ("GPU FFT" if self.sim._torch_state is not None
-                                else "CPU")
+                "运行中 · " + _BACKEND_LABELS.get(self.sim.active_backend(), "未知后端")
             )
 
     def reset_simulation(self):
@@ -1093,14 +1241,23 @@ class LeniaApp(LabWindow):
             self.beta_rows[i].setVisible(i < n)
 
     def _read_all_params(self):
-        # 使用元数据将滑块值转换为真实值
+        """从界面回读参数。
+
+        β 不在这里回读：滑块步长 0.001 装不下预设里的 4 位小数（1.2487 → 1.249），
+        而 on_param 会因为任何参数变化被调用，等于任何一次微调都会静默改写 β。
+        β 只由它自己那根滑块写回，见 _on_beta_changed。
+        """
         for key in PARAM_META:
             meta = PARAM_META[key]
             setattr(self, key, self.sliders[key].value() * meta['scale'])
-        for i in range(BETA_META['count']):
-            self.betas[i] = self.beta_sliders[i].value() * BETA_META['scale']
         self.kernel_type = self.kernel_combo.currentIndex()
         self.growth_type = self.growth_combo.currentIndex()
+
+    def _on_beta_changed(self, index, slider_value):
+        if self._batch_update:
+            return          # 载入预设期间滑块是被程序设值的，别覆盖高精度 β
+        self.betas[index] = slider_value * BETA_META['scale']
+        self.on_param()
 
     def on_param(self):
         if self._batch_update:
@@ -1214,15 +1371,19 @@ class LeniaApp(LabWindow):
         # 否则 256 下成形的参数到了 512 会变成“半径减半”的另一种动力学。
         self.R = max(1, min(PARAM_META['R']['slider_range'][1],
                             int(round(float(R) * resolution_scale))))
-        self.num_rings = int(rings)
-        self.rho = float(rho)
-        self.omega = float(omega)
-        self.betas = [float(b) for b in betas]
-        self.mu = float(mu)
-        self.sigma = float(sigma)
-        self.dt = float(dt)
-        self.growth_type = max(0, min(growth_type, len(GROWTH_NAMES) - 1))
-        self.kernel_type = max(0, min(kernel_type, len(KERNEL_NAMES) - 1))
+        raw_values = (self.R, int(rings), float(rho), float(omega),
+                      float(mu), float(sigma), float(dt))
+        (self.R, self.num_rings, self.rho, self.omega,
+         self.betas, self.kernel_type) = validate_kernel_params(
+            self.R, rings, rho, omega, betas, kernel_type)
+        self.mu = clamp_param('mu', mu)
+        self.sigma = clamp_param('sigma', sigma)
+        self.dt = clamp_param('dt', dt)
+        self.growth_type = max(0, min(int(growth_type), len(GROWTH_NAMES) - 1))
+        clamped_values = (self.R, self.num_rings, self.rho, self.omega,
+                          self.mu, self.sigma, self.dt)
+        preset_adjusted = any(abs(a - b) > 1e-9
+                              for a, b in zip(raw_values, clamped_values))
 
         self._batch_update = True
         for key in PARAM_META:
@@ -1245,6 +1406,7 @@ class LeniaApp(LabWindow):
         self.canvas.update_display()
         self.statusBar().showMessage(
             f"已加载预设 · 状态 {source_size}² → 当前 {target_size}²"
+            + ("（越界参数已夹到界面范围）" if preset_adjusted else "")
         )
 
         if was_running:
@@ -1263,6 +1425,7 @@ class PresetGallery(QWidget):
             self._selected = False
             self._cached_scaled = None
             self._cached_s = 0
+            self._thumb_source = None
             self.setCursor(Qt.PointingHandCursor)
             self.setToolTip(name)
 
@@ -1296,9 +1459,14 @@ class PresetGallery(QWidget):
                     arr = canvas
                 arr_clip = np.clip(arr * 255, 0, 255).astype(np.uint8)
                 h, w = arr_clip.shape
-                qimg = QImage(arr_clip.tobytes(), w, h, w, QImage.Format_Grayscale8)
+                # QImage 不复制外部缓冲区：这里直接引用 NumPy 内存，并在 scaled()
+                # 复制完成前由 self._thumb_source 保活（scaled 的结果自带独立数据）。
+                # 不再 tobytes()，省掉一次 64 KB 拷贝（AGENTS.md：避免 QImage 双拷贝）。
+                self._thumb_source = arr_clip
+                qimg = QImage(arr_clip.data, w, h, w, QImage.Format_Grayscale8)
                 self._cached_scaled = qimg.scaled(s, s, Qt.IgnoreAspectRatio,
                                                   Qt.SmoothTransformation)
+                self._thumb_source = None
                 self._cached_s = s
             painter = QPainter(self)
             painter.drawImage(0, 0, self._cached_scaled)
@@ -1665,6 +1833,15 @@ class PresetGallery(QWidget):
                     w._cached_scaled = None
                     w.update()
 
+    def _persist(self, presets, action="保存"):
+        """写盘失败时给用户一个对话框，不要让异常冒到 Qt 槽里。"""
+        try:
+            PresetGallery.save_preset_dict(presets)
+            return True
+        except Exception as exc:      # noqa: BLE001 - 只读盘/磁盘满/文件损坏都要提示
+            QMessageBox.warning(self, f"{action}失败", str(exc))
+            return False
+
     def _save_current(self):
         name, ok = QInputDialog.getText(self, "保存预设", "名称：")
         if not ok or not name.strip():
@@ -1687,7 +1864,8 @@ class PresetGallery(QWidget):
                 self.app.growth_type, self.app.kernel_type
             ], dtype=np.float32)
         }
-        PresetGallery.save_preset_dict(ps)
+        if not self._persist(ps):
+            return
         self._refresh_content()
 
     def _delete_selected(self):
@@ -1699,7 +1877,8 @@ class PresetGallery(QWidget):
             return
         ps = PresetGallery.load_preset_dict()
         ps.pop(self._selected, None)
-        PresetGallery.save_preset_dict(ps)
+        if not self._persist(ps, "删除"):
+            return
         self._selected = None
         self._refresh_content()
 
@@ -1716,39 +1895,61 @@ class PresetGallery(QWidget):
             QMessageBox.warning(self, "失败", f"'{new}'已存在")
             return
         ps[new] = ps.pop(old)
-        PresetGallery.save_preset_dict(ps)
+        if not self._persist(ps, "重命名"):
+            return
         self._selected = new
         self._refresh_content()
 
     @staticmethod
     def load_preset_dict():
+        """读预设库。文件损坏时返回空字典并记下原因，不让画廊整个崩掉。"""
+        global _PRESET_LOAD_ERROR
         presets = {}
         try:
-            data = np.load(PRESET_FILE, allow_pickle=False)
+            with np.load(PRESET_FILE, allow_pickle=False) as data:
+                names = {k.rsplit('_', 1)[0] for k in data.keys()
+                         if k.endswith('_state') or k.endswith('_params')}
+                for name in names:
+                    state_key = f"{name}_state"
+                    params_key = f"{name}_params"
+                    if state_key in data and params_key in data:
+                        presets[name] = {
+                            'state': data[state_key],
+                            'params': data[params_key]
+                        }
         except FileNotFoundError:
+            _PRESET_LOAD_ERROR = None
             return presets
-        keys = list(data.keys())
-        names = set()
-        for k in keys:
-            if k.endswith('_state') or k.endswith('_params'):
-                names.add(k.rsplit('_', 1)[0])
-        for name in names:
-            state_key = f"{name}_state"
-            params_key = f"{name}_params"
-            if state_key in data and params_key in data:
-                presets[name] = {
-                    'state': data[state_key],
-                    'params': data[params_key]
-                }
+        except Exception as exc:      # 截断/损坏的 npz 会抛 BadZipFile、EOFError 等
+            _PRESET_LOAD_ERROR = f"{type(exc).__name__}: {exc}"
+            return {}
+        _PRESET_LOAD_ERROR = None
         return presets
 
     @staticmethod
     def save_preset_dict(preset_dict):
+        """先写临时文件再原子替换；读失败过就拒绝覆盖，避免吞掉整库。"""
+        if _PRESET_LOAD_ERROR:
+            raise RuntimeError(
+                f"预设库读取失败（{_PRESET_LOAD_ERROR}），为免覆盖已有数据已取消保存。\n"
+                f"请修复或移走这个文件后重试：{PRESET_FILE}"
+            )
         save_dict = {}
         for n, d in preset_dict.items():
             save_dict[f"{n}_state"] = d['state']
             save_dict[f"{n}_params"] = d['params']
-        np.savez_compressed(PRESET_FILE, **save_dict)
+        tmp = PRESET_FILE + ".tmp"
+        try:
+            # 传文件对象：直接传文件名时 numpy 会自动补 .npz 后缀，临时文件名就对不上了。
+            with open(tmp, "wb") as handle:
+                np.savez_compressed(handle, **save_dict)
+            os.replace(tmp, PRESET_FILE)
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
 
 if __name__ == "__main__":
     raise SystemExit(run_app(LeniaApp, gl=True))
