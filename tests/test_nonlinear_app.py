@@ -457,7 +457,8 @@ class TestNonlinearWindow(unittest.TestCase):
         self.window.tick()
         self.assertAlmostEqual(
             self.window.canvas.fwm_coupled.z - z0,
-            self.window.steps_slider.value() * self.window.canvas.fwm_coupled.dz,
+            self.window.fwm_steps_slider.value()
+            * self.window.canvas.fwm_coupled.dz,
             places=12)
 
     def test_fwm_runaway_pauses_instead_of_freezing(self):

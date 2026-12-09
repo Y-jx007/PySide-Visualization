@@ -1888,6 +1888,12 @@ class MainWindow(LabWindow):
         )
         self.fwm_saturation_slider.setVisible(False)
         coupled_layout.addWidget(self.fwm_saturation_slider)
+        self.fwm_steps_slider = LabeledSlider("每帧步数", 1, 6, 1)
+        self.fwm_steps_slider.setVisible(False)
+        self.fwm_steps_slider.setToolTip(
+            "FWM 单帧步数；默认 1，避免三场 RK4 每帧过重。"
+        )
+        coupled_layout.addWidget(self.fwm_steps_slider)
         self.delta_k_slider = LabeledSlider(
             "相位失配 Δk", -200, 200, 0, formatter=lambda v: "%+.1f" % (v / 10.0)
         )
@@ -2289,6 +2295,7 @@ class MainWindow(LabWindow):
                        self.fwm_gamma_i_slider):
             slider.setVisible(is_fwm)
         self.fwm_saturation_slider.setVisible(is_fwm)
+        self.fwm_steps_slider.setVisible(is_fwm)
         self.sfg_diffraction_note.setVisible(is_sfg or is_dfg or is_fwm)
         self.eta_plot.set_title("ηᵢ 占比" if (is_dfg or is_fwm) else "η 占比")
         self.preset_combo.setVisible(not (is_sfg or is_dfg or is_fwm))
@@ -2561,7 +2568,7 @@ class MainWindow(LabWindow):
                     self.reset_space()
                 try:
                     self.canvas.fwm_coupled.step(
-                        self.steps_slider.value(), phase_limit=0.02)
+                        self.fwm_steps_slider.value())
                 except NumericalDivergence:
                     sim = self.canvas.fwm_coupled
                     if sim.dz > 0.00025:
