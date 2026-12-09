@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 
-from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -92,6 +92,9 @@ class TestNonlinearWindow(unittest.TestCase):
     def test_header_controls_share_one_height(self):
         self.window.show()
         self.app.processEvents()
+        left = self.window.space_process_combo.mapTo(self.window, QPoint(0, 0))
+        right = self.window.mode_combo.mapTo(self.window, QPoint(0, 0))
+        self.assertEqual(left.y(), right.y())
         self.assertEqual(self.window.space_process_combo.height(),
                          self.window.pause_button.height())
 

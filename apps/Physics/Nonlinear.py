@@ -46,10 +46,7 @@ QGroupBox { background-color: #ffffff; border: 1px solid #d9d9d9;
             border-radius: 5px; margin-top: 10px; padding-top: 6px; }
 QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left;
                    left: 10px; padding: 0 4px; color: #4a4a4a; }
-QPushButton { background-color: #ffffff; border: 1px solid #c9c9c9;
-              border-radius: 4px; padding: 3px 10px; }
-QPushButton:hover { background-color: #f4f4f4; }
-QPushButton:pressed { background-color: #e8e8e8; }
+QComboBox { padding-left: 6px; }
 QScrollArea, QScrollArea > QWidget > QWidget { background: #ffffff;
                                                border: none; }
 QTabWidget::pane { border: 1px solid #d9d9d9; background: #ffffff; }
@@ -1084,7 +1081,7 @@ class MainWindow(LabWindow):
         panel.setAttribute(Qt.WA_StyledBackground, True)
         panel.setStyleSheet("background-color: #ffffff;")
         column = QVBoxLayout(panel)
-        column.setContentsMargins(0, 0, 0, 0)
+        column.setContentsMargins(0, 2, 0, 0)
         column.setSpacing(6)
 
         self.mode_combo = QComboBox()
@@ -1125,8 +1122,11 @@ class MainWindow(LabWindow):
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(6)
-        header = QHBoxLayout()
+        header_widget = QWidget()
+        header_widget.setFixedHeight(28)
+        header = QHBoxLayout(header_widget)
         header.setContentsMargins(0, 0, 8, 0)
+        header.setSpacing(0)
         header.addWidget(self.mode_combo)
         header.addSpacing(10)
         for button in self.header_buttons:
@@ -1134,7 +1134,7 @@ class MainWindow(LabWindow):
             button.setFixedHeight(28)
             header.addWidget(button)
         header.addStretch(1)
-        right.addLayout(header)
+        right.addWidget(header_widget)
         right.addWidget(self.canvas, 1)
         root.addLayout(right, 1)
         self.setCentralWidget(central)
