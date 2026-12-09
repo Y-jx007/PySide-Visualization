@@ -14,14 +14,15 @@ import time
 
 import numpy as np
 
+from PySide6.QtCore import QEvent
 from PySide6.QtGui import QFont, QImage
 
 from common.lab_window import LabWindow
 from common.qt_base import (
-    LabeledSlider, QCheckBox, QColor, QComboBox, QFileDialog, QGroupBox,
+    LabeledSlider, QCheckBox, QColor, QComboBox, QFileDialog, QFrame, QGroupBox,
     QHBoxLayout, QLabel, QMessageBox, QPainter, QPen, QPointF, QPushButton,
-    QRectF, QStackedWidget, QTabWidget, QTimer, QVBoxLayout, QWidget,
-    Qt, run_app,
+    QRectF, QScrollArea, QSlider, QStackedWidget, QTabWidget, QTimer,
+    QVBoxLayout, QWidget, Qt, run_app,
 )
 from common.field_canvas import ArrayCanvas
 from support.physics.nls import MODELS, NLSE, PALETTE, PRESETS, apply_palette, palette_lut
@@ -963,7 +964,7 @@ class MainWindow(LabWindow):
         panel.setFixedWidth(330)
         column = QVBoxLayout(panel)
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(4)
+        column.setSpacing(6)
 
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(MODES)
@@ -974,7 +975,13 @@ class MainWindow(LabWindow):
         self.stack.addWidget(self.build_space_page())
         self.stack.addWidget(self.build_time_page())
         self.stack.addWidget(self.build_doubling_page())
-        column.addWidget(self.stack, 1)
+        self.stack.setMinimumWidth(300)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(self.stack)
+        column.addWidget(scroll, 1)
 
         # 默认 Sans Serif 在部分 Windows 上会整段丢掉 ∂/ψ；Segoe UI Symbol 有完整数学字形。
         math_font = QFont("Segoe UI Symbol")
@@ -1007,6 +1014,12 @@ class MainWindow(LabWindow):
         right.addWidget(self.canvas, 1)
         root.addLayout(right, 1)
         self.setCentralWidget(central)
+        # 面板此时才挂到窗口下，findChildren 才能拿到全部 QSlider。
+        for slider in self.findChildren(QSlider):
+            slider.installEventFilter(self)
+        # 统一标签列宽，滑杆不再左一截右一截。
+        for slider in self.findChildren(LabeledSlider):
+            slider.label.setFixedWidth(96)
 
         self.readout_label = QLabel("")
         self.fps_label = QLabel("")
@@ -1015,11 +1028,20 @@ class MainWindow(LabWindow):
         self.statusBar().addPermanentWidget(self.fps_label)
         self.statusBar().showMessage(TIPS[self.mode])
 
+    def eventFilter(self, obj, event):
+        """Any slider drag freezes the simulation until the mouse is released."""
+        if isinstance(obj, QSlider):
+            if event.type() == QEvent.MouseButtonPress:
+                self._slider_drag = True
+            elif event.type() == QEvent.MouseButtonRelease:
+                self._slider_drag = False
+        return super().eventFilter(obj, event)
+
     def build_space_page(self):
         page = QWidget()
         column = QVBoxLayout(page)
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(4)
+        column.setSpacing(6)
 
         self.space_process_combo = QComboBox()
         self.space_process_combo.addItems(SPACE_PROCESSES)
@@ -1065,24 +1087,6 @@ class MainWindow(LabWindow):
         run_layout = QVBoxLayout(run_box)
         self.steps_slider = LabeledSlider("每帧步数", 1, 24, 3)
         run_layout.addWidget(self.steps_slider)
-        self.delta_k_slider = LabeledSlider(
-            "相位失配 Δk", -200, 200, 0, formatter=lambda v: "%+.1f" % (v / 10.0)
-        )
-        self.delta_k_slider.valueChanged.connect(self.on_coupled_params)
-        self.delta_k_slider.slider.sliderPressed.connect(self.begin_coupled_drag)
-        self.delta_k_slider.slider.sliderReleased.connect(self.end_coupled_drag)
-        self.delta_k_slider.setVisible(False)
-        run_layout.addWidget(self.delta_k_slider)
-        self.coupling_kappa_slider = LabeledSlider(
-            "χ² 耦合 κ", 20, 200, 100, formatter=lambda v: "%.2f" % (v / 100.0)
-        )
-        self.coupling_kappa_slider.valueChanged.connect(self.on_coupled_params)
-        self.coupling_kappa_slider.slider.sliderPressed.connect(
-            self.begin_coupled_drag)
-        self.coupling_kappa_slider.slider.sliderReleased.connect(
-            self.end_coupled_drag)
-        self.coupling_kappa_slider.setVisible(False)
-        run_layout.addWidget(self.coupling_kappa_slider)
         self.log_check = QCheckBox("对数强度（−30 dB）")
         self.log_check.setChecked(False)
         self.log_check.setToolTip("线性档只看主瓣；对数档把 30 dB 内的辐射环压进色阶。")
@@ -1111,26 +1115,51 @@ class MainWindow(LabWindow):
         self.model_kappa_slider.valueChanged.connect(self.on_model_kappa)
         self.model_kappa_slider.setVisible(False)
         run_layout.addWidget(self.model_kappa_slider)
-        self.lattice_check = QCheckBox("光学晶格")
-        self.lattice_check.setToolTip(
-            "V = −V₀[cos²(πx/a)+cos²(πy/a)]：负势阱把光拉向格点。"
-        )
-        self.lattice_check.toggled.connect(self.on_lattice)
-        run_layout.addWidget(self.lattice_check)
-        self.lattice_depth_slider = LabeledSlider(
-            "晶格深度 V₀", 0, 200, 80, formatter=lambda v: "%.2f" % (v / 100.0))
-        self.lattice_depth_slider.valueChanged.connect(self.on_lattice)
-        self.lattice_depth_slider.setVisible(False)
-        run_layout.addWidget(self.lattice_depth_slider)
-        self.lattice_period_slider = LabeledSlider(
-            "晶格周期 a", 20, 80, 40, formatter=lambda v: "%.1f" % (v / 10.0))
-        self.lattice_period_slider.valueChanged.connect(self.on_lattice)
-        self.lattice_period_slider.setVisible(False)
-        run_layout.addWidget(self.lattice_period_slider)
         self.phase_strip = PhaseStrip()
         self.phase_strip.setVisible(False)
         run_layout.addWidget(self.phase_strip)
         column.addWidget(run_box)
+
+        self.coupled_box = QGroupBox("双场耦合")
+        coupled_layout = QVBoxLayout(self.coupled_box)
+        self.delta_k_slider = LabeledSlider(
+            "相位失配 Δk", -200, 200, 0, formatter=lambda v: "%+.1f" % (v / 10.0)
+        )
+        self.delta_k_slider.valueChanged.connect(self.on_coupled_params)
+        self.delta_k_slider.slider.sliderPressed.connect(self.begin_coupled_drag)
+        self.delta_k_slider.slider.sliderReleased.connect(self.end_coupled_drag)
+        coupled_layout.addWidget(self.delta_k_slider)
+        self.coupling_kappa_slider = LabeledSlider(
+            "χ² 耦合 κ", 20, 200, 100, formatter=lambda v: "%.2f" % (v / 100.0)
+        )
+        self.coupling_kappa_slider.valueChanged.connect(self.on_coupled_params)
+        self.coupling_kappa_slider.slider.sliderPressed.connect(
+            self.begin_coupled_drag)
+        self.coupling_kappa_slider.slider.sliderReleased.connect(
+            self.end_coupled_drag)
+        coupled_layout.addWidget(self.coupling_kappa_slider)
+        self.coupled_box.setVisible(False)
+        column.addWidget(self.coupled_box)
+
+        self.lattice_box = QGroupBox("光学晶格")
+        lattice_layout = QVBoxLayout(self.lattice_box)
+        self.lattice_check = QCheckBox("启用晶格")
+        self.lattice_check.setToolTip(
+            "V = −V₀[cos²(πx/a)+cos²(πy/a)]：负势阱把光拉向格点。"
+        )
+        self.lattice_check.toggled.connect(self.on_lattice)
+        lattice_layout.addWidget(self.lattice_check)
+        self.lattice_depth_slider = LabeledSlider(
+            "晶格深度 V₀", 0, 200, 80, formatter=lambda v: "%.2f" % (v / 100.0))
+        self.lattice_depth_slider.valueChanged.connect(self.on_lattice)
+        self.lattice_depth_slider.setEnabled(False)
+        lattice_layout.addWidget(self.lattice_depth_slider)
+        self.lattice_period_slider = LabeledSlider(
+            "晶格周期 a", 20, 80, 40, formatter=lambda v: "%.1f" % (v / 10.0))
+        self.lattice_period_slider.valueChanged.connect(self.on_lattice)
+        self.lattice_period_slider.setEnabled(False)
+        lattice_layout.addWidget(self.lattice_period_slider)
+        column.addWidget(self.lattice_box)
 
         self.micro_box = QGroupBox("微观响应")
         micro_box = self.micro_box
@@ -1142,6 +1171,10 @@ class MainWindow(LabWindow):
         self.response_tabs.addTab(self.oscillator_plot, "振子 P(E)")
         micro_layout.addWidget(self.response_tabs)
         column.addWidget(micro_box)
+        for box in (equation_box, init_box, run_box, self.coupled_box,
+                    self.lattice_box, self.micro_box):
+            box.layout().setContentsMargins(8, 6, 8, 6)
+            box.layout().setSpacing(4)
         column.addStretch(1)
         return page
 
@@ -1345,9 +1378,8 @@ class MainWindow(LabWindow):
 
     def on_lattice(self, _value=None):
         enabled = self.lattice_check.isChecked()
-        single = not self.canvas.space_process.startswith("双场")
-        self.lattice_depth_slider.setVisible(enabled and single)
-        self.lattice_period_slider.setVisible(enabled and single)
+        self.lattice_depth_slider.setEnabled(enabled)
+        self.lattice_period_slider.setEnabled(enabled)
         self.apply_lattice()
 
     def apply_lattice(self, render=True):
@@ -1388,12 +1420,12 @@ class MainWindow(LabWindow):
             not coupled and self.model_combo.currentText() == "立方-五次"
         )
         self.micro_box.setVisible(not coupled)
-        self.delta_k_slider.setVisible(coupled)
-        self.coupling_kappa_slider.setVisible(coupled)
-        self.lattice_check.setVisible(not coupled)
-        show_lattice = (not coupled) and self.lattice_check.isChecked()
-        self.lattice_depth_slider.setVisible(show_lattice)
-        self.lattice_period_slider.setVisible(show_lattice)
+        self.coupled_box.setVisible(coupled)
+        self.lattice_box.setVisible(not coupled)
+        self.lattice_depth_slider.setEnabled(
+            (not coupled) and self.lattice_check.isChecked())
+        self.lattice_period_slider.setEnabled(
+            (not coupled) and self.lattice_check.isChecked())
         if not coupled:
             self.apply_lattice(render=False)
         self.log_check.setEnabled(True)

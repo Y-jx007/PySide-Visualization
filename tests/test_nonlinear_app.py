@@ -10,6 +10,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 
@@ -97,9 +99,9 @@ class TestNonlinearWindow(unittest.TestCase):
 
     def test_lattice_hidden_in_coupled_mode(self):
         self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
-        self.assertTrue(self.window.lattice_check.isHidden())
+        self.assertTrue(self.window.lattice_box.isHidden())
         self.window.space_process_combo.setCurrentText("单场自聚焦")
-        self.assertFalse(self.window.lattice_check.isHidden())
+        self.assertFalse(self.window.lattice_box.isHidden())
 
     def test_time_mode_steps_and_updates_the_spectrum(self):
         self.switch("时间孤子")
@@ -245,7 +247,7 @@ class TestNonlinearWindow(unittest.TestCase):
         self.window.space_process_combo.setCurrentText("单场自聚焦")
         self.app.processEvents()
         self.assertFalse(self.window.model_combo.isHidden())
-        self.assertTrue(self.window.delta_k_slider.isHidden())
+        self.assertTrue(self.window.coupled_box.isHidden())
         self.assertEqual(self.window.view_combo.currentText(), "场")
         self.assertIn("功率", self.window.readout_label.text())
 
@@ -275,6 +277,23 @@ class TestNonlinearWindow(unittest.TestCase):
         self.window.end_coupled_drag()
         self.window.tick()
         self.assertGreater(self.window.canvas.coupled.z, z)
+
+    def test_any_slider_press_pauses_any_mode(self):
+        """The event filter must catch groove clicks too, not just handle drags."""
+        slider = self.window.steps_slider.slider
+        press = QMouseEvent(QEvent.MouseButtonPress, QPointF(5, 5),
+                            Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        QApplication.sendEvent(slider, press)
+        self.assertTrue(self.window._slider_drag)
+        steps = self.window.canvas.space.steps
+        self.window.tick()
+        self.assertEqual(self.window.canvas.space.steps, steps)
+        release = QMouseEvent(QEvent.MouseButtonRelease, QPointF(5, 5),
+                              Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+        QApplication.sendEvent(slider, release)
+        self.assertFalse(self.window._slider_drag)
+        self.window.tick()
+        self.assertGreater(self.window.canvas.space.steps, steps)
 
 
 if __name__ == "__main__":
