@@ -28,15 +28,19 @@ from common.field_canvas import ArrayCanvas
 from support.physics.nls import MODELS, NLSE, PALETTE, PRESETS, palette_lut
 from support.physics.mixing import PulseSHG, SFGMap, cascaded_phase_shift
 from support.physics.beam2d import CascadedBeam, TwinBeamField
-from support.physics.coupled import CoupledNLSE, Field, SHGCoupling, grid
+from support.physics.coupled import (
+    CoupledNLSE, Field, SFGCoupling, SHGCoupling, grid,
+)
 from support.physics.quantum import photon_difference_variance, shot_noise_variance
 from support.physics.shg import SHGMap, beam_lut
 from support.physics.spm import TemporalNLSE
 
 MODES = ("空间孤子", "时间孤子", "调频")
-SPACE_PROCESSES = ("单场", "双场倍频")
+SPACE_PROCESSES = ("单场", "双场倍频", "三场和频")
 SINGLE_VIEWS = ("场", "动量谱")
 COUPLED_VIEWS = ("基频", "倍频", "总强度", "相位 A₁", "相位 A₂")
+SFG_VIEWS = ("A₁ 强度", "A₂ 强度", "A₃ 强度", "总强度",
+             "相位 A₁", "相位 A₂", "相位 A₃")
 PHASE_LUT_SIZE = 720
 PHASE_GAIN = 1.5           # Oklab 相位色按 |A|/max 调制，和 Schrödinger 一致
 
@@ -94,6 +98,16 @@ SPACE_HTML = (
     "光学晶格：V=−V₀[cos²(πx/a)+cos²(πy/a)]。</div>"
 )
 
+SPACE_SFG_HTML = (
+    '<div style="font-size:12px; color:#1b1b1b;">∂A₁/∂z = iD₁∇²A₁ + iκA₃A₂*&thinsp;e<sup>−iΔkz</sup></div>'
+    '<div style="font-size:12px; color:#1b1b1b;">∂A₂/∂z = iD₂∇²A₂ + iκA₃A₁*&thinsp;e<sup>−iΔkz</sup></div>'
+    '<div style="font-size:12px; color:#1b1b1b;">∂A₃/∂z = iD₃∇²A₃ + iκA₁A₂&thinsp;e<sup>+iΔkz</sup></div>'
+    '<div style="font-size:10px; color:#4a4a4a; margin-top:4px;">'
+    "ω₃ = ω₁+ω₂，Δk = k₃−k₁−k₂；A₁、A₂ 是两束高斯泵浦，A₃ 从零开始。</div>"
+    '<div style="font-size:10px; color:#4a4a4a; margin-top:2px;">'
+    "η = P₃/P₁(0)，不把三场复振幅直接相加；总强度 = I₁+I₂+I₃。</div>"
+)
+
 SPACE_SHG_HTML = (
     '<div style="font-size:12px; color:#1b1b1b;">∂A₁/∂z = iD₁∇²A₁ + iκA₂A₁*&thinsp;e<sup>−iΔkz</sup></div>'
     '<div style="font-size:12px; color:#1b1b1b;">∂A₂/∂z = iD₂∇²A₂ + i(κ/2)A₁²&thinsp;e<sup>+iΔkz</sup></div>'
@@ -121,7 +135,7 @@ DOUBLE_HTML = (
 
 TIPS = {
     "空间孤子": (
-        "左键可再种一束光；「空间过程」可切到双场倍频；"
+        "左键可再种一束光；「空间过程」可切到双场倍频或三场和频；"
         "「光学晶格」给单场加周期势 V(x,y)。"
     ),
     "时间孤子": (
@@ -673,6 +687,12 @@ class OpticsCanvas(ArrayCanvas):
         self.coupled_mr0 = 0.0
         self._coupled_fields = None
         self._coupled_metrics = None
+        self.sfg_coupled = None
+        self.sfg_p1_0 = 0.0
+        self.sfg_q1_0 = 0.0
+        self.sfg_q2_0 = 0.0
+        self._sfg_fields = None
+        self._sfg_metrics = None
         self.z_history = []
         self.eta_history = []
         self._coupled_lut = None
@@ -750,6 +770,66 @@ class OpticsCanvas(ArrayCanvas):
             self.coupled.couplings[0].kappa = float(kappa)
             self.coupled.couplings[0].detune = float(detune)
 
+    def reset_sfg(self, amplitude1, amplitude2, kappa, detune):
+        """Two Gaussian pumps A1/A2 at w1/w2, empty sum-frequency A3."""
+        X, Y = self.space.X, self.space.Y
+        psi1 = (float(amplitude1)
+                * np.exp(-(X ** 2 + Y ** 2) / (2.0 * 2.0 ** 2)))
+        psi2 = (float(amplitude2)
+                * np.exp(-(X ** 2 + Y ** 2) / (2.0 * 1.8 ** 2)))
+        psi1 = psi1.astype(np.complex128)
+        psi2 = psi2.astype(np.complex128)
+        if self.sfg_coupled is None:
+            _, k2 = grid(self.space.n, self.space.extent)
+            self.sfg_coupled = CoupledNLSE(
+                [Field(psi1, k2, 0.5, "A1"),
+                 Field(psi2, k2, 0.5, "A2"),
+                 Field(np.zeros_like(psi1), k2, 0.25, "A3")],
+                [SFGCoupling(0, 1, 2, kappa=kappa, detune=detune)],
+                dz=0.01,
+            )
+            if self.torch_ok:
+                try:
+                    if self.sfg_coupled.enable_torch():
+                        self.sfg_coupled.warm_torch()
+                except Exception:
+                    pass
+        else:
+            sim = self.sfg_coupled
+            sim.couplings[0].kappa = float(kappa)
+            sim.couplings[0].detune = float(detune)
+            sim.fields[0].psi = sim.ops.from_numpy(psi1)
+            sim.fields[1].psi = sim.ops.from_numpy(psi2)
+            sim.fields[2].psi = sim.ops.zeros_like(sim.fields[0].psi)
+            sim.z = 0.0
+            sim.steps = 0
+        self.sfg_p1_0 = float(self.sfg_coupled.power(0))
+        self.sfg_q1_0 = self.sfg_coupled.total((1.0, 0.0, 1.0))
+        self.sfg_q2_0 = self.sfg_coupled.total((0.0, 1.0, 1.0))
+        self._sfg_fields = None
+        self._sfg_metrics = None
+        self.z_history = []
+        self.eta_history = []
+
+    def set_sfg_params(self, kappa, detune):
+        if self.sfg_coupled is not None:
+            self.sfg_coupled.couplings[0].kappa = float(kappa)
+            self.sfg_coupled.couplings[0].detune = float(detune)
+
+    def sfg_arrays(self):
+        if self._sfg_fields is None and self.sfg_coupled is not None:
+            self._sfg_fields = (self.sfg_coupled.to_numpy(0),
+                                self.sfg_coupled.to_numpy(1),
+                                self.sfg_coupled.to_numpy(2))
+        return self._sfg_fields
+
+    def sfg_metrics(self):
+        if self.sfg_coupled is None or self._sfg_metrics is None:
+            return None
+        if self._sfg_metrics[-1] != self.sfg_coupled.z:
+            return None
+        return self._sfg_metrics
+
     def coupled_metrics(self):
         """(eta, MR drift, w1, w2, z) from the last rendered frame, if fresh."""
         if self.coupled is None or self._coupled_metrics is None:
@@ -759,7 +839,8 @@ class OpticsCanvas(ArrayCanvas):
         return self._coupled_metrics
 
     def _r2_on(self, ref):
-        torch = self.coupled._torch
+        sim = self.coupled or self.sfg_coupled
+        torch = sim._torch
         key = (tuple(ref.shape), ref.device)
         if self._r2_torch is None or self._r2_key != key:
             self._r2_torch = torch.as_tensor(
@@ -770,13 +851,15 @@ class OpticsCanvas(ArrayCanvas):
         return self._r2_torch
 
     def _reference_torch(self, field):
-        torch = self.coupled._torch
+        sim = self.coupled or self.sfg_coupled
+        torch = sim._torch
         sample = field[::4, ::4].flatten()
         k = max(1, min(sample.numel(), int(0.995 * (sample.numel() - 1)) + 1))
         return float(torch.kthvalue(sample, k).values)
 
     def _palette_image_torch(self, field, palette=PALETTE, reference=None):
-        torch = self.coupled._torch
+        sim = self.coupled or self.sfg_coupled
+        torch = sim._torch
         key = (field.device, palette)
         if self._coupled_lut is None or self._coupled_lut_key != key:
             self._coupled_lut = torch.as_tensor(
@@ -801,7 +884,8 @@ class OpticsCanvas(ArrayCanvas):
         return self._coupled_lut[index].cpu().numpy()
 
     def _phase_image_torch(self, field, intensity):
-        torch = self.coupled._torch
+        sim = self.coupled or self.sfg_coupled
+        torch = sim._torch
         key = field.device
         if self._phase_lut_torch is None or self._phase_lut_key != key:
             self._phase_lut_torch = torch.as_tensor(
@@ -920,6 +1004,107 @@ class OpticsCanvas(ArrayCanvas):
         else:
             self._render_coupled_numpy(sim)
 
+    def _render_sfg_torch(self, sim):
+        torch = sim._torch
+        psi1, psi2, psi3 = (sim.fields[0].psi, sim.fields[1].psi,
+                            sim.fields[2].psi)
+        i1, i2, i3 = psi1.abs() ** 2, psi2.abs() ** 2, psi3.abs() ** 2
+        p1 = float(i1.sum().item())
+        p2 = float(i2.sum().item())
+        p3 = float(i3.sum().item())
+        eta = p3 / self.sfg_p1_0 if self.sfg_p1_0 > 0.0 else 0.0
+        q1 = p1 + p3
+        q2 = p2 + p3
+        mr = max(
+            abs(q1 - self.sfg_q1_0) / self.sfg_q1_0 if self.sfg_q1_0 > 0 else 0.0,
+            abs(q2 - self.sfg_q2_0) / self.sfg_q2_0 if self.sfg_q2_0 > 0 else 0.0,
+        )
+        r2 = self._r2_on(psi1)
+        w1 = float(torch.sqrt((i1 * r2).sum() / p1).item()) if p1 > 0 else 0.0
+        w2 = float(torch.sqrt((i2 * r2).sum() / p2).item()) if p2 > 0 else 0.0
+        w3 = float(torch.sqrt((i3 * r2).sum() / p3).item()) if p3 > 0 else 0.0
+        self._sfg_metrics = (eta, mr, w1, w2, w3, sim.z)
+        self._sfg_fields = None
+        self._record_eta(sim.z, eta)
+        view = self.space_view
+        shared = self.window.shared_scale_check.isChecked()
+        ref1 = self._reference_torch(i1) if shared else None
+        if view.startswith("相位"):
+            if view.endswith("A₃"):
+                field, intensity = psi3, i3
+            elif view.endswith("A₂"):
+                field, intensity = psi2, i2
+            else:
+                field, intensity = psi1, i1
+            image = self._phase_image_torch(field, intensity)
+        elif view == "A₂ 强度":
+            image = self._palette_image_torch(i2, PALETTE, ref1)
+        elif view == "A₃ 强度":
+            image = self._palette_image_torch(i3, PALETTE, ref1)
+        elif view == "总强度":
+            image = self._palette_image_torch(i1 + i2 + i3, PALETTE, ref1)
+        else:
+            image = self._palette_image_torch(i1, PALETTE, ref1)
+        self.set_array(np.ascontiguousarray(image))
+
+    def _render_sfg_numpy(self, sim):
+        a1, a2, a3 = sim.to_numpy(0), sim.to_numpy(1), sim.to_numpy(2)
+        self._sfg_fields = (a1, a2, a3)
+        i1, i2, i3 = np.abs(a1) ** 2, np.abs(a2) ** 2, np.abs(a3) ** 2
+        p1 = float(i1.sum())
+        p2 = float(i2.sum())
+        p3 = float(i3.sum())
+        eta = p3 / self.sfg_p1_0 if self.sfg_p1_0 > 0.0 else 0.0
+        q1 = p1 + p3
+        q2 = p2 + p3
+        mr = max(
+            abs(q1 - self.sfg_q1_0) / self.sfg_q1_0 if self.sfg_q1_0 > 0 else 0.0,
+            abs(q2 - self.sfg_q2_0) / self.sfg_q2_0 if self.sfg_q2_0 > 0 else 0.0,
+        )
+        r2 = self.space.X ** 2 + self.space.Y ** 2
+        w1 = float(np.sqrt(np.sum(i1 * r2) / p1)) if p1 > 0 else 0.0
+        w2 = float(np.sqrt(np.sum(i2 * r2) / p2)) if p2 > 0 else 0.0
+        w3 = float(np.sqrt(np.sum(i3 * r2) / p3)) if p3 > 0 else 0.0
+        self._sfg_metrics = (eta, mr, w1, w2, w3, sim.z)
+        self._record_eta(sim.z, eta)
+        view = self.space_view
+        shared = self.window.shared_scale_check.isChecked()
+        ref1 = self._reference_numpy(i1) if shared else None
+        if view.startswith("相位"):
+            if view.endswith("A₃"):
+                field, intensity = a3, i3
+            elif view.endswith("A₂"):
+                field, intensity = a2, i2
+            else:
+                field, intensity = a1, i1
+            phase = np.angle(field)
+            size = PHASE_LUT_SIZE
+            index_map = ((phase / (2.0 * np.pi) * size).astype(np.int64) % size)
+            rgb = phase_lut()[index_map].astype(np.float32)
+            mag = np.abs(field)
+            mag = mag / max(float(mag.max()), 1e-12)
+            gate = np.clip((mag - 0.005) / 0.030, 0.0, 1.0)
+            scale = (mag * PHASE_GAIN * gate)[..., None]
+            image = np.clip(rgb * scale, 0.0, 255.0).astype(np.uint8)
+        elif view == "A₂ 强度":
+            image = self._palette_image_numpy(i2, PALETTE, ref1)
+        elif view == "A₃ 强度":
+            image = self._palette_image_numpy(i3, PALETTE, ref1)
+        elif view == "总强度":
+            image = self._palette_image_numpy(i1 + i2 + i3, PALETTE, ref1)
+        else:
+            image = self._palette_image_numpy(i1, PALETTE, ref1)
+        self.set_array(np.ascontiguousarray(image))
+
+    def _render_sfg(self):
+        sim = self.sfg_coupled
+        if sim is None:
+            return
+        if sim.backend == "torch":
+            self._render_sfg_torch(sim)
+        else:
+            self._render_sfg_numpy(sim)
+
     def render_frame(self):
         if self.mode == "时间孤子":
             self.set_array(self.time.render_waterfall())
@@ -964,6 +1149,8 @@ class OpticsCanvas(ArrayCanvas):
                 return
             model = self.doubling if self.process == "倍频" else self.sfg
             self.set_array(np.ascontiguousarray(np.flipud(model.render())))
+        elif self.space_process.startswith("三场"):
+            self._render_sfg()
         elif self.space_process.startswith("双场"):
             self._render_coupled()
         elif self.space_view == "动量谱":
@@ -993,7 +1180,8 @@ class OpticsCanvas(ArrayCanvas):
         font.setPointSizeF(8.0)
         painter.setFont(font)
         phase_view = (self.mode == "空间孤子"
-                      and self.space_process.startswith("双场")
+                      and (self.space_process.startswith("双场")
+                           or self.space_process.startswith("三场"))
                       and self.space_view.startswith("相位"))
         painter.setPen(QColor(215, 215, 215) if phase_view else QColor(120, 120, 120))
         rect = self.rect()
@@ -1022,6 +1210,14 @@ class OpticsCanvas(ArrayCanvas):
                         / (2.0 * 1.6 ** 2)
                     )
                     self.coupled.add_seed(0, envelope)
+                elif (self.space_process.startswith("三场")
+                      and self.sfg_coupled is not None):
+                    envelope = self.window.amplitude() * np.exp(
+                        -((self.space.X - x) ** 2 + (self.space.Y - y) ** 2)
+                        / (2.0 * 1.6 ** 2)
+                    )
+                    self.sfg_coupled.add_seed(0, envelope)
+                    self.sfg_coupled.add_seed(1, 0.6 * envelope)
                 else:
                     self.space.add_seed(x, y, self.window.amplitude())
                 self.render_frame()
@@ -1239,6 +1435,15 @@ class MainWindow(LabWindow):
 
         self.coupled_box = QGroupBox("双场耦合")
         coupled_layout = QVBoxLayout(self.coupled_box)
+        self.sfg_amp2_slider = LabeledSlider(
+            "A₂ 振幅", 30, 120, 60, formatter=lambda v: "%.2f" % (v / 100.0))
+        self.sfg_amp2_slider.valueChanged.connect(self.on_initial_param_changed)
+        self.sfg_amp2_slider.setVisible(False)
+        coupled_layout.addWidget(self.sfg_amp2_slider)
+        self.sfg_diffraction_note = QLabel(
+            "D₁ = 0.50   D₂ = 0.50   D₃ = 0.25")
+        self.sfg_diffraction_note.setVisible(False)
+        coupled_layout.addWidget(self.sfg_diffraction_note)
         self.delta_k_slider = LabeledSlider(
             "相位失配 Δk", -200, 200, 0, formatter=lambda v: "%+.1f" % (v / 10.0)
         )
@@ -1502,7 +1707,8 @@ class MainWindow(LabWindow):
     def on_initial_param_changed(self, _value=None):
         """Amplitude/noise are initial conditions: reset once, on release."""
         if (self.amp_slider.slider.isSliderDown()
-                or self.noise_slider.slider.isSliderDown()):
+                or self.noise_slider.slider.isSliderDown()
+                or self.sfg_amp2_slider.slider.isSliderDown()):
             self._pending_reset = "space"
         else:
             self.reset_space()
@@ -1543,31 +1749,65 @@ class MainWindow(LabWindow):
             self.update_readout()
 
     def on_space_process(self, name):
-        """单场 Kerr 与双场倍频共用这张画布，只切换面板与视图。"""
+        """单场、双场 SHG、三场 SFG 共用同一张画布与面板。"""
         self._slider_drag = False
         self._pending_reset = None
-        coupled = name.startswith("双场")
+        is_sfg = name.startswith("三场")
+        coupled = is_sfg or name.startswith("双场")
         self.canvas.space_process = name
-        self.space_label.setText(SPACE_SHG_HTML if coupled else SPACE_HTML)
+        if is_sfg:
+            self.space_label.setText(SPACE_SFG_HTML)
+        elif coupled:
+            self.space_label.setText(SPACE_SHG_HTML)
+        else:
+            self.space_label.setText(SPACE_HTML)
         self.space_label.setToolTip(TIPS["空间孤子"])
-        views = COUPLED_VIEWS if coupled else SINGLE_VIEWS
+        if is_sfg:
+            views = SFG_VIEWS
+        elif coupled:
+            views = COUPLED_VIEWS
+        else:
+            views = SINGLE_VIEWS
         self.view_combo.blockSignals(True)
         self.view_combo.clear()
         self.view_combo.addItems(views)
         self.view_combo.setCurrentIndex(0)
         self.view_combo.blockSignals(False)
         self.canvas.space_view = views[0]
-        self.view_combo.setToolTip(
-            "双场：基频/倍频各自按 99.5 分位自动归一化，"
-            "早期很弱的倍频也会被拉亮；总强度 = I₁+I₂；相位固定 −π…+π。"
-            if coupled else "动量谱是场的二维 FFT（dB），显示被选中的波矢。"
-        )
+        if is_sfg:
+            self.view_combo.setToolTip(
+                "三场和频：A₁/A₂ 是两束高斯泵浦，A₃ 从零开始；"
+                "总强度 = I₁+I₂+I₃；η = P₃/P₁(0)。"
+                "相位对 |A|/max<0.5% 遮罩，A₃(0)=0 时没有有效相位。"
+            )
+        elif coupled:
+            self.view_combo.setToolTip(
+                "双场：基频/倍频各自按 99.5 分位自动归一化，"
+                "早期很弱的倍频也会被拉亮；总强度 = I₁+I₂；相位固定 −π…+π。"
+            )
+        else:
+            self.view_combo.setToolTip(
+                "动量谱是场的二维 FFT（dB），显示被选中的波矢。"
+            )
         self.model_combo.setVisible(not coupled)
         self.model_kappa_slider.setVisible(
             not coupled and self.model_combo.currentText() == "立方-五次"
         )
         self.micro_box.setVisible(not coupled)
         self.coupled_box.setVisible(coupled)
+        self.coupled_box.setTitle("三场和频" if is_sfg else "双场倍频")
+        self.sfg_amp2_slider.setVisible(is_sfg)
+        self.sfg_diffraction_note.setVisible(is_sfg)
+        self.preset_combo.setVisible(not is_sfg)
+        self.noise_slider.setVisible(not is_sfg)
+        self.shared_scale_check.setText(
+            "统一色标（按 A₁）" if is_sfg else "统一色标（按基频）")
+        self.shared_scale_check.setToolTip(
+            "开：所有强度视图共用 A₁ 的 99.5 分位标尺；关：各自归一化。"
+            if is_sfg else
+            "开：倍频与基频共用基频的 99.5 分位标尺，弱倍频不会被拉亮；"
+            "关：各视图独立归一化。"
+        )
         self.lattice_box.setVisible(not coupled)
         self.lattice_depth_slider.setEnabled(
             (not coupled) and self.lattice_check.isChecked())
@@ -1588,13 +1828,18 @@ class MainWindow(LabWindow):
         self._slider_drag = False
 
     def on_coupled_params(self, _value=None):
-        """Δk/κ 实时写入耦合项，不重置 A1/A2，也不打断传播。"""
-        if (self.canvas.space_process.startswith("双场")
-                and self.canvas.coupled is not None):
+        """Δk/κ 实时写入耦合项，不重置场，也不打断传播。"""
+        is_sfg = self.canvas.space_process.startswith("三场")
+        if is_sfg and self.canvas.sfg_coupled is not None:
+            self.canvas.set_sfg_params(self.coupling_kappa(), self.delta_k())
+        elif (self.canvas.space_process.startswith("双场")
+              and self.canvas.coupled is not None):
             self.canvas.set_coupled_params(self.coupling_kappa(), self.delta_k())
-            if self.mode == "空间孤子":
-                self.canvas.render_frame()
-                self.update_readout()
+        else:
+            return
+        if self.mode == "空间孤子":
+            self.canvas.render_frame()
+            self.update_readout()
 
     def on_shared_scale(self, _checked):
         if self.mode == "空间孤子":
@@ -1603,7 +1848,8 @@ class MainWindow(LabWindow):
 
     def _update_phase_strip(self):
         visible = (self.mode == "空间孤子"
-                   and self.canvas.space_process.startswith("双场")
+                   and (self.canvas.space_process.startswith("双场")
+                        or self.canvas.space_process.startswith("三场"))
                    and self.canvas.space_view.startswith("相位"))
         self.phase_strip.setVisible(visible)
 
@@ -1658,7 +1904,13 @@ class MainWindow(LabWindow):
 
     # ---------- 重置 / 刷新 ----------
     def reset_space(self):
-        if self.space_process_combo.currentText().startswith("双场"):
+        name = self.space_process_combo.currentText()
+        if name.startswith("三场"):
+            self.canvas.reset_sfg(
+                self.amplitude(), self.sfg_amp2_slider.value() / 100.0,
+                self.coupling_kappa(), self.delta_k(),
+            )
+        elif name.startswith("双场"):
             self.canvas.reset_coupled(
                 self.preset(), self.amplitude(), self.noise(),
                 self.coupling_kappa(), self.delta_k(),
@@ -1762,7 +2014,11 @@ class MainWindow(LabWindow):
         if self.paused or self._slider_drag or self.mode == "调频":
             return
         if self.mode == "空间孤子":
-            if self.space_process_combo.currentText().startswith("双场"):
+            if self.space_process_combo.currentText().startswith("三场"):
+                if self.canvas.sfg_coupled is None:
+                    self.reset_space()
+                self.canvas.sfg_coupled.step(self.steps_slider.value())
+            elif self.space_process_combo.currentText().startswith("双场"):
                 if self.canvas.coupled is None:
                     self.reset_space()
                 self.canvas.coupled.step(self.steps_slider.value())
@@ -1789,6 +2045,47 @@ class MainWindow(LabWindow):
 
     def update_readout(self):
         if self.mode == "空间孤子":
+            if self.canvas.space_process.startswith("三场"):
+                sim = self.canvas.sfg_coupled
+                if sim is None:
+                    self.readout_label.setText("三场和频 · 初始化中")
+                    return
+                metrics = self.canvas.sfg_metrics()
+                if metrics is not None:
+                    eta, mr, w1, w2, w3, z = metrics
+                else:
+                    a1, a2, a3 = self.canvas.sfg_arrays()
+                    p1 = float(np.sum(np.abs(a1) ** 2))
+                    p2 = float(np.sum(np.abs(a2) ** 2))
+                    p3 = float(np.sum(np.abs(a3) ** 2))
+                    eta = p3 / self.canvas.sfg_p1_0 \
+                        if self.canvas.sfg_p1_0 > 0.0 else 0.0
+                    q1 = p1 + p3
+                    q2 = p2 + p3
+                    mr = max(
+                        abs(q1 - self.canvas.sfg_q1_0) / self.canvas.sfg_q1_0
+                        if self.canvas.sfg_q1_0 > 0 else 0.0,
+                        abs(q2 - self.canvas.sfg_q2_0) / self.canvas.sfg_q2_0
+                        if self.canvas.sfg_q2_0 > 0 else 0.0,
+                    )
+                    w1 = self._beam_width(np.abs(a1) ** 2)
+                    w2 = self._beam_width(np.abs(a2) ** 2)
+                    w3 = self._beam_width(np.abs(a3) ** 2)
+                    z = sim.z
+                self.eta_plot.set_data(self.canvas.z_history,
+                                       self.canvas.eta_history)
+                eta_pct = eta * 100.0
+                if eta_pct < 0.01:
+                    eta_text = "%.4f" % eta_pct
+                elif eta_pct < 1.0:
+                    eta_text = "%.3f" % eta_pct
+                else:
+                    eta_text = "%.1f" % eta_pct
+                self.readout_label.setText(
+                    "三场和频 · η %s%% · MR 漂移 %.1e · 束宽 %.2f/%.2f/%.2f · z %.2f"
+                    % (eta_text, mr, w1, w2, w3, z)
+                )
+                return
             if self.canvas.space_process.startswith("双场"):
                 sim = self.canvas.coupled
                 if sim is None:

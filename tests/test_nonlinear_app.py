@@ -74,6 +74,9 @@ class TestNonlinearWindow(unittest.TestCase):
         if not self.window.canvas.torch_ok:
             self.skipTest("torch/CUDA unavailable")
         self.assertEqual(self.window.canvas.space.n, 640)
+        self.window.space_process_combo.setCurrentText("三场和频")
+        self.assertEqual(self.window.canvas.sfg_coupled.fields[0].psi.shape,
+                         (640, 640))
 
     def test_cpu_fallback_uses_384_and_keeps_lattice(self):
         with patch.object(self.module.OpticsCanvas, "_prepare_torch",
@@ -86,6 +89,9 @@ class TestNonlinearWindow(unittest.TestCase):
                 self.assertEqual(window.backend_label.text(), "CPU 384²")
                 window.lattice_check.setChecked(True)
                 self.assertEqual(window.canvas.space.potential.shape, (384, 384))
+                window.space_process_combo.setCurrentText("三场和频")
+                self.assertEqual(
+                    window.canvas.sfg_coupled.fields[0].psi.shape, (384, 384))
             finally:
                 window.close()
 
@@ -280,6 +286,46 @@ class TestNonlinearWindow(unittest.TestCase):
         self.window.reset_space()
         self.assertEqual(len(self.window.eta_plot.zs), 1)
         self.assertEqual(self.window.eta_plot.etas[0], 0.0)
+
+    def test_sfg_process_has_three_fields_and_views(self):
+        self.window.space_process_combo.setCurrentText("三场和频")
+        self.assertIsNotNone(self.window.canvas.sfg_coupled)
+        self.assertEqual(len(self.window.canvas.sfg_coupled.fields), 3)
+        self.assertEqual(float(np.max(np.abs(self.window.canvas.sfg_coupled.to_numpy(2)))), 0.0)
+        views = [self.window.view_combo.itemText(i)
+                 for i in range(self.window.view_combo.count())]
+        self.assertIn("A₃ 强度", views)
+        self.assertIn("相位 A₃", views)
+        self.assertFalse(self.window.sfg_amp2_slider.isHidden())
+        self.assertTrue(self.window.preset_combo.isHidden())
+        self.assertTrue(self.window.lattice_box.isHidden())
+
+    def test_sfg_eta_uses_p3_over_initial_p1(self):
+        self.window.space_process_combo.setCurrentText("三场和频")
+        self.window.canvas.sfg_coupled.step(5)
+        self.window.canvas.render_frame()
+        self.window.update_readout()
+        a1 = self.window.canvas.sfg_coupled.to_numpy(0)
+        a3 = self.window.canvas.sfg_coupled.to_numpy(2)
+        p3 = float(np.sum(np.abs(a3) ** 2))
+        eta = p3 / self.window.canvas.sfg_p1_0
+        self.assertAlmostEqual(self.window.canvas.sfg_metrics()[0], eta, places=12)
+        self.assertIn("三场和频", self.window.readout_label.text())
+
+    def test_sfg_zero_coupling_keeps_a3_empty(self):
+        self.window.space_process_combo.setCurrentText("三场和频")
+        self.window.canvas.sfg_coupled.couplings[0].kappa = 0.0
+        self.window.canvas.sfg_coupled.step(20)
+        self.assertEqual(float(np.max(np.abs(
+            self.window.canvas.sfg_coupled.to_numpy(2)))), 0.0)
+
+    def test_sfg_switch_back_does_not_leak_view(self):
+        self.window.space_process_combo.setCurrentText("三场和频")
+        self.window.canvas.sfg_coupled.step(3)
+        self.window.space_process_combo.setCurrentText("单场")
+        self.assertEqual(self.window.canvas.space_process, "单场")
+        self.assertEqual(self.window.view_combo.currentText(), "场")
+        self.assertTrue(self.window.coupled_box.isHidden())
 
     def test_shared_scale_keeps_a_weak_harmonic_faint(self):
         self.window.preset_combo.setCurrentText("单束")
