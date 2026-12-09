@@ -1,3 +1,4 @@
+import queue
 import threading
 import time
 
@@ -436,6 +437,141 @@ def cover_texcoords(w, h, dpr, target):
     return u0, v0, 1.0 - u0, 1.0 - v0
 
 
+class AsyncSSFMRunner:
+    """Run SSFM/Torch in a worker thread and hand back packed RGBA frames.
+
+    Taichi is deliberately *not* touched here: Taichi 0.7 requires its main
+    thread, so only the Torch SSFM path can be moved off the GUI thread.
+    """
+
+    def __init__(self, shape, bc, dt, potential, psi, hue_lut, steps,
+                 show_potential, frame_budget=0.020):
+        self.shape = tuple(shape)
+        self.bc = bc
+        self.dt = float(dt)
+        self.potential = np.ascontiguousarray(potential, dtype=np.float32)
+        self.psi = np.ascontiguousarray(psi, dtype=np.complex128)
+        self.hue_lut = np.ascontiguousarray(hue_lut, dtype=np.float32)
+        self.steps = int(steps)
+        self.show_potential = bool(show_potential)
+        self.frame_budget = float(frame_budget)
+        self._queue = queue.Queue()
+        self._lock = threading.Lock()
+        self._frame = None
+        self._norm = 0.0
+        self._advance = 0.0
+        self._total_advance = 0.0
+        self._frame_id = 0
+        self._error = None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, name="ssfm-async", daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self, timeout=2.0):
+        self._stop.set()
+        self._queue.put(("stop",))
+        if self._thread.is_alive():
+            self._thread.join(timeout)
+
+    def set_steps(self, steps):
+        self._queue.put(("steps", int(steps)))
+
+    def set_show_potential(self, visible):
+        self._queue.put(("show", bool(visible)))
+
+    def set_dt(self, dt):
+        self._queue.put(("dt", float(dt)))
+
+    def set_bc(self, bc):
+        self._queue.put(("bc", bc))
+
+    def set_potential(self, potential):
+        self._queue.put(("potential", np.ascontiguousarray(
+            potential, dtype=np.float32)))
+
+    def set_psi(self, psi):
+        self._queue.put(("psi", np.ascontiguousarray(psi, dtype=np.complex128)))
+
+    def snapshot(self, timeout=2.0):
+        box = {}
+        done = threading.Event()
+        self._queue.put(("snapshot", box, done))
+        if not done.wait(timeout):
+            return None
+        return box.get("psi")
+
+    def latest(self):
+        with self._lock:
+            return (self._frame, self._norm, self._total_advance,
+                    self._error, self._frame_id)
+
+    def _apply(self, command, sim):
+        kind = command[0]
+        if kind == "steps":
+            self.steps = command[1]
+        elif kind == "show":
+            self.show_potential = command[1]
+        elif kind == "dt":
+            sim.set_dt(command[1])
+        elif kind == "bc":
+            sim.set_bc(command[1])
+        elif kind == "potential":
+            sim.set_potential(command[1])
+        elif kind == "psi":
+            sim.set_psi(command[1])
+        elif kind == "snapshot":
+            command[1]["psi"] = sim.psi_block()
+            command[2].set()
+        elif kind == "stop":
+            self._stop.set()
+
+    def _run(self):
+        try:
+            sim = SplitStepSchrodinger(
+                self.shape, bc=self.bc, dt=self.dt, potential=self.potential)
+            sim.set_psi(self.psi)
+            sim.synchronize()
+            while not self._stop.is_set():
+                while True:
+                    try:
+                        command = self._queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    self._apply(command, sim)
+                    if self._stop.is_set():
+                        return
+                deadline = time.perf_counter() + self.frame_budget
+                done = 0
+                for _ in range(max(1, self.steps)):
+                    sim.step(1)
+                    done += 1
+                    if done % 4 == 0 or time.perf_counter() >= deadline:
+                        sim.synchronize()
+                    if time.perf_counter() >= deadline:
+                        break
+                frame = sim.rgba_texture(
+                    self.show_potential, self.hue_lut)
+                norm = sim.norm()
+                with self._lock:
+                    self._frame = frame
+                    self._norm = norm
+                    self._advance = done * sim.dt
+                    self._total_advance += self._advance
+                    self._frame_id += 1
+                # Poll commands at roughly 60 Hz without burning a core.
+                try:
+                    command = self._queue.get(timeout=0.008)
+                except queue.Empty:
+                    continue
+                self._apply(command, sim)
+        except Exception as exc:  # keep the GUI alive; caller falls back
+            with self._lock:
+                self._error = exc
+
+
 class TaichiCanvas(QOpenGLWidget):
     """OpenGL 画布；推进器可以是 RK4 有限差分或 SSFM 谱方法。"""
 
@@ -450,7 +586,11 @@ class TaichiCanvas(QOpenGLWidget):
         self.method = "rk4"
         self.bc = DIRICHLET
         self.ssfm = None
+        self._ssfm_async = None
         self._ssfm_frames = 0
+        self._ssfm_norm = 0.0
+        self._async_advance_seen = 0.0
+        self._async_frame_id = -1
         self._potential_absmax = float(potential_absmax[None])
         self.substeps = 1
         self.substeps_capped = False
@@ -477,8 +617,11 @@ class TaichiCanvas(QOpenGLWidget):
 
     def sync_from_taichi(self):
         """重置波函数之后，把新的初始态交给 SSFM。"""
-        if self.method == "ssfm" and self.ssfm is not None:
-            self.ssfm.set_psi(self._field_as_complex())
+        if self.method == "ssfm":
+            if self._ssfm_async is not None:
+                self._ssfm_async.set_psi(self._field_as_complex())
+            elif self.ssfm is not None:
+                self.ssfm.set_psi(self._field_as_complex())
 
     def set_method(self, method, bc):
         """切换推进器 / 边界；当前波函数带过去，不重算初始波包。
@@ -491,16 +634,44 @@ class TaichiCanvas(QOpenGLWidget):
             return
         was_ssfm = self.method == "ssfm"
         if method == "ssfm":
-            if self.ssfm is None:
-                self.ssfm = SplitStepSchrodinger(
-                    resolution, bc=bc, dt=float(simulation_params[None].time_step))
-                self.ssfm.set_potential(potential_temp.to_numpy())
             if not was_ssfm:
-                # 把当前场交给 SSFM（新建时从零开始会丢波函数）
-                self.ssfm.set_psi(self._field_as_complex())
-            self.ssfm.set_bc(bc)
+                # Torch/CUDA SSFM can live in a worker thread; Taichi cannot
+                # (Taichi 0.7 asserts its LLVM context is on the main thread).
+                try:
+                    import torch
+                    use_async = bool(torch.cuda.is_available())
+                except Exception:
+                    use_async = False
+                if use_async:
+                    self._ssfm_async = AsyncSSFMRunner(
+                        resolution, bc,
+                        float(simulation_params[None].time_step),
+                        potential_temp.to_numpy(),
+                        self._field_as_complex(),
+                        hue_lut.to_numpy(),
+                        int(simulation_params[None].steps_per_frame),
+                        self.show_potential, self.frame_budget)
+                    self._ssfm_async.start()
+                else:
+                    self.ssfm = SplitStepSchrodinger(
+                        resolution, bc=bc,
+                        dt=float(simulation_params[None].time_step))
+                    self.ssfm.set_potential(potential_temp.to_numpy())
+                    self.ssfm.set_psi(self._field_as_complex())
+            elif self._ssfm_async is not None:
+                self._ssfm_async.set_bc(bc)
+            elif self.ssfm is not None:
+                self.ssfm.set_bc(bc)
         else:
-            if was_ssfm and self.ssfm is not None:
+            if was_ssfm and self._ssfm_async is not None:
+                snapshot = self._ssfm_async.snapshot()
+                self._ssfm_async.stop()
+                self._ssfm_async = None
+                if snapshot is not None:
+                    block = np.stack(
+                        (snapshot.real, snapshot.imag), axis=-1).astype(np.float32)
+                    psi.from_numpy(block)
+            elif was_ssfm and self.ssfm is not None:
                 psi.from_numpy(self.ssfm.psi_components())
             # 从 SSFM 的「半格外墙」切回 RK4 的「格点墙」：Dirichlet 的
             # 边界格点必须归零；Neumann 的边界格点本身就是自由度，不动。
@@ -513,19 +684,39 @@ class TaichiCanvas(QOpenGLWidget):
         self.substeps_capped = False
 
     def set_time_step(self, dt):
-        if self.ssfm is not None:
+        if self._ssfm_async is not None:
+            self._ssfm_async.set_dt(dt)
+        elif self.ssfm is not None:
             self.ssfm.set_dt(dt)
 
     def refresh_potential(self):
         """势能参数变了：重算整张 V，同步给 SSFM，并更新 RK4 的稳定上限。"""
         compute_potential_field()
         self._potential_absmax = float(potential_absmax[None])
-        if self.ssfm is not None:
+        if self._ssfm_async is not None:
+            self._ssfm_async.set_potential(potential_temp.to_numpy())
+        elif self.ssfm is not None:
             self.ssfm.set_potential(potential_temp.to_numpy())
 
     def update_simulation(self):
         steps = int(simulation_params[None].steps_per_frame)
         dt = float(simulation_params[None].time_step)
+        if self.method == "ssfm" and self._ssfm_async is not None:
+            self._ssfm_async.set_steps(steps)
+            frame, norm, total, error, frame_id = self._ssfm_async.latest()
+            if frame_id != self._async_frame_id and frame is not None:
+                self._async_frame_id = frame_id
+                self._ssfm_texture = frame
+                self._ssfm_norm = norm
+                self.last_advance = total - self._async_advance_seen
+                self._async_advance_seen = total
+                self._texture_dirty = True
+                self.update()
+            else:
+                self.last_advance = 0.0
+            self.substeps = 1
+            self.substeps_capped = False
+            return
         deadline = time.perf_counter() + self.frame_budget
         done = 0
         if self.method == "ssfm":
@@ -578,7 +769,9 @@ class TaichiCanvas(QOpenGLWidget):
         if visible == self.show_potential:
             return
         self.show_potential = visible
-        if self.method == "ssfm" and self.ssfm is not None:
+        if self._ssfm_async is not None:
+            self._ssfm_async.set_show_potential(visible)
+        elif self.method == "ssfm" and self.ssfm is not None:
             self._ssfm_texture = self.ssfm.rgba_texture(
                 self.show_potential, hue_lut.to_numpy())
         else:
@@ -1096,6 +1289,8 @@ class MainWindow(QMainWindow):
     def _read_norm(self):
         """按离散方式选范数：RK4 的 Neumann 格点墙要用梯形权重。"""
         panel = self.control_panel
+        if panel.method == "ssfm" and self.canvas._ssfm_async is not None:
+            return self.canvas._ssfm_norm
         if panel.method == "ssfm" and self.canvas.ssfm is not None:
             return self.canvas.ssfm.norm()
         if panel.method == "rk4" and panel.bc == NEUMANN:
@@ -1103,6 +1298,9 @@ class MainWindow(QMainWindow):
         return compute_norm()
 
     def closeEvent(self, event):
+        if self.canvas._ssfm_async is not None:
+            self.canvas._ssfm_async.stop()
+            self.canvas._ssfm_async = None
         self.timer.stop()
         event.accept()
 

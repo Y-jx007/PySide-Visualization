@@ -402,7 +402,9 @@ app.processEvents()
 got = module.psi.to_numpy()
 assert np.abs(got - expected_field).max() < 1e-6, "SSFM+Dirichlet 重置把最外圈样本清零了"
 assert np.abs(got[0, :, 0]).max() > 1e-3, "初始波包在左墙上本来就非零（测试没布置好）"
-block = window.canvas.ssfm.psi_block()
+block = (window.canvas._ssfm_async.snapshot()
+         if window.canvas._ssfm_async is not None
+         else window.canvas.ssfm.psi_block())
 assert np.abs(block[0, :] - (expected_field[0, :, 0]
                              + 1j * expected_field[0, :, 1])).max() < 1e-6
 
