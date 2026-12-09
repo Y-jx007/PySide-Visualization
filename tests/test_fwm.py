@@ -129,13 +129,16 @@ class TestFWMConservation(unittest.TestCase):
                          amplitude_pump=0.9, amplitude_signal=0.05)
         q_p2s = sim.total((1.0, 2.0, 0.0))
         q_si = sim.total((0.0, 1.0, -1.0))
-        energy = sim.total((1.0, 1.0, 1.0))
+        photons = sim.total((1.0, 1.0, 1.0))
+        energy = sim.total((1.0, 0.8, 1.2))
         sim.step(100)
         self.assertLess(abs(sim.total((1.0, 2.0, 0.0)) - q_p2s) / q_p2s,
                         1e-9)
         self.assertLess(abs(sim.total((0.0, 1.0, -1.0)) - q_si) / abs(q_si),
                         1e-9)
-        self.assertLess(abs(sim.total((1.0, 1.0, 1.0)) - energy) / energy,
+        self.assertLess(abs(sim.total((1.0, 1.0, 1.0)) - photons) / photons,
+                        1e-9)
+        self.assertLess(abs(sim.total((1.0, 0.8, 1.2)) - energy) / energy,
                         1e-9)
 
     def test_zero_coupling_is_linear_and_idler_stays_zero(self):
@@ -151,6 +154,65 @@ class TestFWMConservation(unittest.TestCase):
         self.assertLess(float(np.max(np.abs(sim.to_numpy(0) - exact_p))), 1e-12)
         self.assertLess(float(np.max(np.abs(sim.to_numpy(1) - exact_s))), 1e-12)
         self.assertEqual(float(np.max(np.abs(sim.to_numpy(2)))), 0.0)
+
+
+class TestFWMAdaptiveStep(unittest.TestCase):
+    def test_phase_limit_advances_one_full_dz(self):
+        sim = fwm_system(n=32, extent=16.0, kappa=1.0, gamma=1.0,
+                         detune=0.0, dz=0.01,
+                         width=2.0, gaussian=True,
+                         amplitude_pump=0.85, amplitude_signal=0.09)
+        z0, steps0 = sim.z, sim.steps
+        sim.step(1, phase_limit=0.02)
+        self.assertAlmostEqual(sim.z - z0, sim.dz, places=12)
+        self.assertGreater(sim.steps - steps0, 1)
+
+    def test_failed_tick_rolls_back_the_whole_call(self):
+        sim = fwm_system(n=32, extent=16.0, kappa=1.0, gamma=1.0,
+                         detune=0.0, dz=0.01,
+                         width=2.0, gaussian=True,
+                         amplitude_pump=0.85, amplitude_signal=0.09)
+        sim.max_abs = 0.5
+        z0, steps0 = sim.z, sim.steps
+        with self.assertRaises(NumericalDivergence):
+            sim.step(3, phase_limit=0.02)
+        self.assertEqual(sim.z, z0)
+        self.assertEqual(sim.steps, steps0)
+        self.assertTrue(np.isfinite(sim.to_numpy(0)).all())
+
+    def test_phase_limited_substeps_keep_manley_rowe(self):
+        sim = fwm_system(n=64, extent=16.0, kappa=1.0, gamma=1.0,
+                         detune=2.0, dz=0.01,
+                         width=2.0, gaussian=True,
+                         amplitude_pump=0.9, amplitude_signal=0.05)
+        q_p2s = sim.total((1.0, 2.0, 0.0))
+        q_si = sim.total((0.0, 1.0, -1.0))
+        sim.step(100, phase_limit=0.02)
+        self.assertLess(abs(sim.total((1.0, 2.0, 0.0)) - q_p2s) / q_p2s,
+                        1e-6)
+        self.assertLess(abs(sim.total((0.0, 1.0, -1.0)) - q_si) / abs(q_si),
+                        1e-6)
+
+
+class TestFWMFullStrang(unittest.TestCase):
+    def test_full_solver_is_second_order(self):
+        def run(dz):
+            sim = fwm_system(n=32, extent=16.0, kappa=1.0, gamma=0.5,
+                             detune=2.0, dz=dz, width=2.0, gaussian=True,
+                             amplitude_pump=0.85, amplitude_signal=0.09)
+            sim.step(int(round(1.0 / dz)))
+            return sim
+
+        ref = run(0.00125)
+        errors = []
+        for dz in (0.02, 0.01, 0.005):
+            sim = run(dz)
+            errors.append(max(
+                float(np.max(np.abs(sim.to_numpy(i) - ref.to_numpy(i))))
+                for i in range(3)
+            ))
+        self.assertGreater(errors[0] / errors[1], 3.0)
+        self.assertGreater(errors[1] / errors[2], 3.0)
 
 
 class TestFWMRunawayGuard(unittest.TestCase):

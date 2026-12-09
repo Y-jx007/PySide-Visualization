@@ -107,7 +107,8 @@ SPACE_FWM_HTML = (
     '<div style="font-size:12px; color:#1b1b1b;">∂Aₛ/∂z = iDₛ∇²Aₛ + iκAₚ²Aᵢ*&thinsp;e<sup>−iΔkz</sup></div>'
     '<div style="font-size:12px; color:#1b1b1b;">∂Aᵢ/∂z = iDᵢ∇²Aᵢ + iκAₚ²Aₛ*&thinsp;e<sup>−iΔkz</sup></div>'
     '<div style="font-size:10px; color:#4a4a4a; margin-top:4px;">'
-    "简并 FWM：2ωₚ=ωₛ+ωᵢ，Δk=kₛ+kᵢ−2kₚ；含 SPM/XPM，γₚ/γₛ/γᵢ 可调。</div>"
+    "简并 FWM：2ωₚ=ωₛ+ωᵢ，Δk=kₛ+kᵢ−2kₚ；图示仅 FWM 项，"
+    "SPM/XPM 与饱和项见 support/physics/coupled.py。</div>"
     '<div style="font-size:10px; color:#4a4a4a; margin-top:2px;">'
     "η = Pᵢ/Pₚ(0)；守恒：Pₚ+2Pₛ、Pₛ−Pᵢ。</div>"
 )
@@ -1882,6 +1883,9 @@ class MainWindow(LabWindow):
             "饱和 Iₛ (0=纯χ³)", 0, 200, 0,
             formatter=lambda v: "%.1f" % (v / 10.0))
         self.fwm_saturation_slider.valueChanged.connect(self.on_fwm_saturation)
+        self.fwm_saturation_slider.setToolTip(
+            "只饱和 SPM/XPM 相位项；FWM 耦合 κ 不变。0 = 纯 χ³。"
+        )
         self.fwm_saturation_slider.setVisible(False)
         coupled_layout.addWidget(self.fwm_saturation_slider)
         self.delta_k_slider = LabeledSlider(
@@ -2263,6 +2267,8 @@ class MainWindow(LabWindow):
         )
         self.micro_box.setVisible(not coupled)
         self.coupled_box.setVisible(coupled)
+        self.coupling_kappa_slider.label.setText(
+            "χ³ 参数耦合 κ" if is_fwm else "χ² 耦合 κ")
         if is_fwm:
             self.coupled_box.setTitle("四波混频")
             self.sfg_diffraction_note.setText(

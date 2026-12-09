@@ -397,31 +397,43 @@ class CoupledNLSE:
             )
 
     def step(self, count=1, phase_limit=None):
-        for _ in range(int(count)):
-            h = self.dz if phase_limit is None else self._phase_limited_dz(phase_limit)
-            if self.max_abs is not None:
-                saved = [(f.psi.clone() if hasattr(f.psi, "detach")
-                          else f.psi.copy()) for f in self.fields]
-                saved_z, saved_steps = self.z, self.steps
-            else:
-                saved = None
-            self._diffract(0.5 * h)
-            self._couple(h)
-            self._diffract(0.5 * h)
-            self.z += h
-            self.steps += 1
-            try:
-                self._check_finite()
-            except NumericalDivergence:
-                if saved is not None:
-                    for f, old in zip(self.fields, saved):
-                        f.psi = old
-                    self.z, self.steps = saved_z, saved_steps
-                raise
+        # A UI tick is atomic: save once, restore the whole call on failure.
+        saved = None
+        if self.max_abs is not None:
+            saved = [(f.psi.clone() if hasattr(f.psi, "detach")
+                      else f.psi.copy()) for f in self.fields]
+            saved_z, saved_steps = self.z, self.steps
+        try:
+            for _ in range(int(count)):
+                remaining = self.dz
+                while remaining > 1e-14:
+                    h = (remaining if phase_limit is None
+                         else min(remaining, self._phase_limited_dz(phase_limit)))
+                    if h < 1e-8:
+                        raise NumericalDivergence(
+                            "adaptive substep collapsed below 1e-8")
+                    self._diffract(0.5 * h)
+                    self._couple(h)
+                    self._diffract(0.5 * h)
+                    self.z += h
+                    self.steps += 1
+                    remaining -= h
+                    self._check_finite()
+        except NumericalDivergence:
+            if saved is not None:
+                for f, old in zip(self.fields, saved):
+                    f.psi = old
+                self.z, self.steps = saved_z, saved_steps
+            raise
         return [f.psi for f in self.fields]
 
     def _phase_limited_dz(self, phase_limit):
-        """Choose a substep from the strongest local nonlinear rate."""
+        """Choose a substep from the strongest local nonlinear rate.
+
+        SPM/XPM scales as gamma A^2; FWM as kappa A^2 (the pump term carries
+        an extra factor 2).  The old kappa*A estimate had the wrong amplitude
+        order and could under-resolve the FWM terms.
+        """
         max_amp = 0.0
         for f in self.fields:
             if hasattr(f.psi, "detach"):
@@ -435,8 +447,8 @@ class CoupledNLSE:
             for name in ("gamma", "gamma_p", "gamma_s", "gamma_i"):
                 gamma_max = max(gamma_max, abs(float(getattr(c, name, 0.0))))
             kappa_max = max(kappa_max, abs(float(getattr(c, "kappa", 0.0))))
-        rate = gamma_max * max_amp ** 2 + kappa_max * max_amp
-        return min(self.dz, float(phase_limit) / max(rate, 1e-12))
+        rate = (gamma_max + 2.0 * kappa_max) * max_amp ** 2
+        return float(phase_limit) / max(rate, 1e-12)
 
     def _check_finite(self):
         for f in self.fields:

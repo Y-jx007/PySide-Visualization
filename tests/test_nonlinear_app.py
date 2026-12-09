@@ -451,6 +451,15 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertAlmostEqual(self.window.canvas.pulse.gamma, 0.40,
                                places=9)
 
+    def test_fwm_tick_advances_full_steps(self):
+        self.window.space_process_combo.setCurrentText("四波混频")
+        z0 = self.window.canvas.fwm_coupled.z
+        self.window.tick()
+        self.assertAlmostEqual(
+            self.window.canvas.fwm_coupled.z - z0,
+            self.window.steps_slider.value() * self.window.canvas.fwm_coupled.dz,
+            places=12)
+
     def test_fwm_runaway_pauses_instead_of_freezing(self):
         self.window.space_process_combo.setCurrentText("四波混频")
         self.window.canvas.fwm_coupled.max_abs = 0.5
