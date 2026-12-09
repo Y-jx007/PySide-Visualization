@@ -21,11 +21,11 @@ from common.lab_window import LabWindow
 from common.qt_base import (
     LabeledSlider, QCheckBox, QColor, QComboBox, QFileDialog, QFrame, QGroupBox,
     QHBoxLayout, QLabel, QMessageBox, QPainter, QPen, QPointF, QPushButton,
-    QRectF, QScrollArea, QSlider, QStackedWidget, QTabWidget, QTimer,
-    QVBoxLayout, QWidget, Qt, run_app,
+    QRectF, QScrollArea, QSizePolicy, QSlider, QStackedWidget, QTabWidget,
+    QTimer, QVBoxLayout, QWidget, Qt, run_app,
 )
 from common.field_canvas import ArrayCanvas
-from support.physics.nls import MODELS, NLSE, PALETTE, PRESETS, apply_palette, palette_lut
+from support.physics.nls import MODELS, NLSE, PALETTE, PRESETS, palette_lut
 from support.physics.mixing import PulseSHG, SFGMap, cascaded_phase_shift
 from support.physics.beam2d import CascadedBeam, TwinBeamField
 from support.physics.coupled import CoupledNLSE, Field, SHGCoupling, grid
@@ -464,6 +464,50 @@ class PhaseStrip(QWidget):
         painter.end()
 
 
+class ShareBar(QWidget):
+    """基频/倍频能流份额条：η 很小时也能看出比例，不依赖图像归一化。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(32)
+        self.eta = 0.0
+        self.setToolTip("能流份额：基频 |A₁|² 与倍频 2|A₂|² 占 Q 的比例。")
+
+    def set_eta(self, eta):
+        self.eta = min(max(float(eta), 0.0), 1.0)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(self.rect())
+        painter.fillRect(rect, QColor(255, 255, 255))
+        bar = QRectF(4.0, 3.0, max(10.0, rect.width() - 8.0), 10.0)
+        split = bar.left() + bar.width() * (1.0 - self.eta)
+        painter.fillRect(QRectF(bar.left(), bar.top(), split - bar.left(),
+                                bar.height()), QColor(48, 112, 130))
+        painter.fillRect(QRectF(split, bar.top(), bar.right() - split,
+                                bar.height()), QColor(152, 102, 216))
+        painter.setPen(QPen(QColor(214, 214, 214), 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(bar)
+        eta_pct = self.eta * 100.0
+        if eta_pct < 0.01:
+            eta_text = "%.4f" % eta_pct
+        elif eta_pct < 1.0:
+            eta_text = "%.3f" % eta_pct
+        else:
+            eta_text = "%.1f" % eta_pct
+        font = painter.font()
+        font.setPointSizeF(7.5)
+        painter.setFont(font)
+        painter.setPen(QColor(110, 110, 110))
+        painter.drawText(QRectF(4, 14, rect.width() - 8, 16), Qt.AlignCenter,
+                         "基频 %.1f%%   倍频 %s%%"
+                         % (100.0 - eta_pct, eta_text))
+        painter.end()
+
+
 class OscillatorPlot(QWidget):
     """P–E 曲线：线性振子 vs 非简谐振子，游标在当前峰值场强上。"""
 
@@ -703,21 +747,26 @@ class OpticsCanvas(ArrayCanvas):
             self._r2_key = key
         return self._r2_torch
 
-    def _palette_image_torch(self, field):
+    def _reference_torch(self, field):
         torch = self.coupled._torch
-        key = (field.device, PALETTE)
+        sample = field[::4, ::4].flatten()
+        k = max(1, min(sample.numel(), int(0.995 * (sample.numel() - 1)) + 1))
+        return float(torch.kthvalue(sample, k).values)
+
+    def _palette_image_torch(self, field, palette=PALETTE, reference=None):
+        torch = self.coupled._torch
+        key = (field.device, palette)
         if self._coupled_lut is None or self._coupled_lut_key != key:
             self._coupled_lut = torch.as_tensor(
-                palette_lut(PALETTE, gamma=0.7), dtype=torch.uint8,
+                palette_lut(palette, gamma=0.7), dtype=torch.uint8,
                 device=field.device,
             )
             self._coupled_lut_key = key
-        sample = field[::4, ::4].flatten()
-        k = max(1, min(sample.numel(), int(0.995 * (sample.numel() - 1)) + 1))
-        reference = torch.kthvalue(sample, k).values
-        if float(reference) <= 0.0:
-            reference = field.max()
-        if float(reference) <= 0.0:
+        if reference is None:
+            reference = self._reference_torch(field)
+        if reference <= 0.0:
+            reference = float(field.max())
+        if reference <= 0.0:
             return np.full(tuple(field.shape) + (3,), (250, 248, 242),
                            dtype=np.uint8)
         ratio = torch.clamp(field / reference, min=1e-12, max=1.0)
@@ -765,19 +814,38 @@ class OpticsCanvas(ArrayCanvas):
         w2 = float(torch.sqrt((i2 * r2).sum() / p2).item()) if p2 > 0.0 else 0.0
         self._coupled_metrics = (eta, mr, w1, w2, sim.z)
         view = self.space_view
+        shared = self.window.shared_scale_check.isChecked()
+        ref1 = self._reference_torch(i1) if shared else None
         if view.startswith("相位"):
             first = view.endswith("A₁")
             image = self._phase_image_torch(psi1 if first else psi2,
                                             i1 if first else i2)
+        elif view == "基频":
+            image = self._palette_image_torch(i1, PALETTE, ref1)
+        elif view == "倍频":
+            image = self._palette_image_torch(i2, "紫", ref1)
         else:
-            if view == "基频":
-                field = i1
-            elif view == "倍频":
-                field = i2
-            else:
-                field = i1 + i2
-            image = self._palette_image_torch(field)
+            image = self._palette_image_torch(i1 + i2, PALETTE, None)
         self.set_array(np.ascontiguousarray(image))
+
+    def _reference_numpy(self, field):
+        return float(np.percentile(field[::4, ::4], 99.5))
+
+    def _palette_image_numpy(self, field, palette=PALETTE, reference=None):
+        if reference is None:
+            reference = self._reference_numpy(field)
+        if reference <= 0.0:
+            reference = float(field.max())
+        if reference <= 0.0:
+            return np.full(tuple(field.shape) + (3,), (250, 248, 242),
+                           dtype=np.uint8)
+        if self.log_view:
+            db = 10.0 * np.log10(np.clip(field / reference, 1e-12, 1.0))
+            norm = np.clip((db + 30.0) / 30.0, 0.0, 1.0)
+        else:
+            norm = np.clip(field / reference, 0.0, 1.0) ** 0.7
+        index = np.clip(norm * 255.0, 0.0, 255.0).astype(np.uint8)
+        return palette_lut(palette, gamma=0.7)[index]
 
     def _render_coupled_numpy(self, sim):
         a1, a2 = sim.to_numpy(0), sim.to_numpy(1)
@@ -795,6 +863,8 @@ class OpticsCanvas(ArrayCanvas):
         w2 = float(np.sqrt(np.sum(i2 * r2) / p2)) if p2 > 0.0 else 0.0
         self._coupled_metrics = (eta, mr, w1, w2, sim.z)
         view = self.space_view
+        shared = self.window.shared_scale_check.isChecked()
+        ref1 = self._reference_numpy(i1) if shared else None
         if view.startswith("相位"):
             field = a1 if view.endswith("A₁") else a2
             phase = np.angle(field)
@@ -810,12 +880,12 @@ class OpticsCanvas(ArrayCanvas):
                 np.clip(rgb * scale, 0.0, 255.0).astype(np.uint8)))
             return
         if view == "基频":
-            field = i1
+            image = self._palette_image_numpy(i1, PALETTE, ref1)
         elif view == "倍频":
-            field = i2
+            image = self._palette_image_numpy(i2, "紫", ref1)
         else:
-            field = i1 + i2
-        self.set_array(apply_palette(field, palette=PALETTE, log=self.log_view))
+            image = self._palette_image_numpy(i1 + i2, PALETTE, None)
+        self.set_array(np.ascontiguousarray(image))
 
     def _render_coupled(self):
         sim = self.coupled
@@ -1108,6 +1178,7 @@ class MainWindow(LabWindow):
         self.view_combo = QComboBox()
         self.view_combo.addItems(("场", "动量谱"))
         self.view_combo.currentTextChanged.connect(self.on_view)
+        self.view_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.view_combo.setToolTip("动量谱是场的二维 FFT（dB），显示被选中的波矢。")
         selects.addWidget(self.view_combo, 1)
         self.model_combo = QComboBox()
@@ -1149,6 +1220,16 @@ class MainWindow(LabWindow):
         self.coupling_kappa_slider.slider.sliderReleased.connect(
             self.end_coupled_drag)
         coupled_layout.addWidget(self.coupling_kappa_slider)
+        self.shared_scale_check = QCheckBox("统一色标（按基频）")
+        self.shared_scale_check.setChecked(True)
+        self.shared_scale_check.setToolTip(
+            "开：倍频与基频共用基频的 99.5 分位标尺，弱倍频不会被拉亮；"
+            "关：各视图独立归一化。"
+        )
+        self.shared_scale_check.toggled.connect(self.on_shared_scale)
+        coupled_layout.addWidget(self.shared_scale_check)
+        self.share_bar = ShareBar()
+        coupled_layout.addWidget(self.share_bar)
         self.coupled_box.setVisible(False)
         column.addWidget(self.coupled_box)
 
@@ -1481,6 +1562,11 @@ class MainWindow(LabWindow):
                 self.canvas.render_frame()
                 self.update_readout()
 
+    def on_shared_scale(self, _checked):
+        if self.mode == "空间自聚焦":
+            self.canvas.render_frame()
+            self.update_readout()
+
     def _update_phase_strip(self):
         visible = (self.mode == "空间自聚焦"
                    and self.canvas.space_process.startswith("双场")
@@ -1689,6 +1775,7 @@ class MainWindow(LabWindow):
                     w1 = self._beam_width(np.abs(a1) ** 2)
                     w2 = self._beam_width(np.abs(a2) ** 2)
                     z = sim.z
+                self.share_bar.set_eta(eta)
                 eta_pct = eta * 100.0
                 if eta_pct < 0.01:
                     eta_text = "%.4f" % eta_pct

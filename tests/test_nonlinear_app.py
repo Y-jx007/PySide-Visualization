@@ -242,6 +242,20 @@ class TestNonlinearWindow(unittest.TestCase):
         colour = self.window.canvas.image().pixelColor(320, 320)
         self.assertGreater(colour.red() + colour.green() + colour.blue(), 60)
 
+    def test_shared_scale_keeps_a_weak_harmonic_faint(self):
+        self.window.preset_combo.setCurrentText("单束")
+        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.window.canvas.coupled.step(1)
+        self.window.view_combo.setCurrentText("倍频")
+        self.window.shared_scale_check.setChecked(True)
+        self.window.canvas._render_coupled()
+        bright = self.window.canvas.image().pixelColor(320, 320)
+        self.assertGreater(bright.red() + bright.green() + bright.blue(), 600)
+        self.window.shared_scale_check.setChecked(False)
+        self.window.canvas._render_coupled()
+        dark = self.window.canvas.image().pixelColor(320, 320)
+        self.assertLess(dark.red() + dark.green() + dark.blue(), 450)
+
     def test_space_subprocess_back_to_single(self):
         self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
         self.window.space_process_combo.setCurrentText("单场自聚焦")
