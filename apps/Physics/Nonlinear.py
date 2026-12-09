@@ -934,7 +934,8 @@ class OpticsCanvas(ArrayCanvas):
         return self._dfg_metrics
 
     def reset_fwm(self, amplitude_pump, amplitude_signal, kappa, detune,
-                  gamma_p=None, gamma_s=None, gamma_i=None):
+                  gamma_p=None, gamma_s=None, gamma_i=None,
+                  saturation=None):
         """Degenerate FWM: pump/signal Gaussian inputs, empty idler."""
         X, Y = self.space.X, self.space.Y
         psi_p = (float(amplitude_pump)
@@ -951,8 +952,9 @@ class OpticsCanvas(ArrayCanvas):
                  Field(np.zeros_like(psi_p), k2, 0.5, "idler")],
                 [FWMCoupling(0, 1, 2, kappa=kappa, detune=detune,
                              gamma=kappa, gamma_p=gamma_p,
-                             gamma_s=gamma_s, gamma_i=gamma_i)],
-                dz=0.002, max_abs=100.0,
+                             gamma_s=gamma_s, gamma_i=gamma_i,
+                             saturation=saturation)],
+                dz=0.01, max_abs=100.0,
             )
             if self.torch_ok:
                 try:
@@ -969,7 +971,7 @@ class OpticsCanvas(ArrayCanvas):
             sim.fields[2].psi = sim.ops.zeros_like(sim.fields[0].psi)
             sim.z = 0.0
             sim.steps = 0
-            sim.dz = 0.002
+            sim.dz = 0.01
             sim.max_abs = 100.0
             sim.diverged = False
             sim.couplings[0].gamma_p = float(
@@ -978,6 +980,7 @@ class OpticsCanvas(ArrayCanvas):
                 kappa if gamma_s is None else gamma_s)
             sim.couplings[0].gamma_i = float(
                 kappa if gamma_i is None else gamma_i)
+            sim.couplings[0].saturation = saturation
         self.fwm_p0 = float(self.fwm_coupled.power(0))
         self.fwm_q_p2s0 = self.fwm_coupled.total((1.0, 2.0, 0.0))
         self.fwm_q_si0 = self.fwm_coupled.total((0.0, 1.0, -1.0))
@@ -987,7 +990,7 @@ class OpticsCanvas(ArrayCanvas):
         self.eta_history = []
 
     def set_fwm_params(self, kappa, detune, gamma_p=None, gamma_s=None,
-                       gamma_i=None):
+                       gamma_i=None, saturation=None):
         if self.fwm_coupled is not None:
             self.fwm_coupled.couplings[0].kappa = float(kappa)
             self.fwm_coupled.couplings[0].detune = float(detune)
@@ -998,6 +1001,7 @@ class OpticsCanvas(ArrayCanvas):
                 kappa if gamma_s is None else gamma_s)
             self.fwm_coupled.couplings[0].gamma_i = float(
                 kappa if gamma_i is None else gamma_i)
+            self.fwm_coupled.couplings[0].saturation = saturation
 
     def fwm_arrays(self):
         if self._fwm_fields is None and self.fwm_coupled is not None:
@@ -1874,6 +1878,12 @@ class MainWindow(LabWindow):
             slider.valueChanged.connect(self.on_fwm_gammas)
             slider.setVisible(False)
             coupled_layout.addWidget(slider)
+        self.fwm_saturation_slider = LabeledSlider(
+            "饱和 Iₛ (0=纯χ³)", 0, 200, 0,
+            formatter=lambda v: "%.1f" % (v / 10.0))
+        self.fwm_saturation_slider.valueChanged.connect(self.on_fwm_saturation)
+        self.fwm_saturation_slider.setVisible(False)
+        coupled_layout.addWidget(self.fwm_saturation_slider)
         self.delta_k_slider = LabeledSlider(
             "相位失配 Δk", -200, 200, 0, formatter=lambda v: "%+.1f" % (v / 10.0)
         )
@@ -2272,6 +2282,7 @@ class MainWindow(LabWindow):
         for slider in (self.fwm_gamma_p_slider, self.fwm_gamma_s_slider,
                        self.fwm_gamma_i_slider):
             slider.setVisible(is_fwm)
+        self.fwm_saturation_slider.setVisible(is_fwm)
         self.sfg_diffraction_note.setVisible(is_sfg or is_dfg or is_fwm)
         self.eta_plot.set_title("ηᵢ 占比" if (is_dfg or is_fwm) else "η 占比")
         self.preset_combo.setVisible(not (is_sfg or is_dfg or is_fwm))
@@ -2300,7 +2311,8 @@ class MainWindow(LabWindow):
         if (self.canvas.space_process.startswith("四波")
                 and self.canvas.fwm_coupled is not None):
             self.canvas.set_fwm_params(self.coupling_kappa(), self.delta_k(),
-                                       *self.fwm_gammas())
+                                       *self.fwm_gammas(),
+                                       self.fwm_saturation())
         elif (self.canvas.space_process.startswith("三场差频")
               and self.canvas.dfg_coupled is not None):
             self.canvas.set_dfg_params(self.coupling_kappa(), self.delta_k())
@@ -2322,14 +2334,23 @@ class MainWindow(LabWindow):
                 kappa * self.fwm_gamma_s_slider.value() / 100.0,
                 kappa * self.fwm_gamma_i_slider.value() / 100.0)
 
+    def fwm_saturation(self):
+        value = self.fwm_saturation_slider.value()
+        return None if value == 0 else value / 10.0
+
     def on_fwm_gammas(self, _value=None):
         if (self.canvas.space_process.startswith("四波")
                 and self.canvas.fwm_coupled is not None):
+            sim = self.canvas.fwm_coupled
             self.canvas.set_fwm_params(self.coupling_kappa(), self.delta_k(),
-                                       *self.fwm_gammas())
+                                       *self.fwm_gammas(),
+                                       self.fwm_saturation())
             if self.mode == "空间孤子":
                 self.canvas.render_frame()
                 self.update_readout()
+
+    def on_fwm_saturation(self, _value=None):
+        self.on_fwm_gammas()
 
     def _update_phase_strip(self):
         visible = (self.mode == "空间孤子"
@@ -2396,7 +2417,7 @@ class MainWindow(LabWindow):
             self.canvas.reset_fwm(
                 self.amplitude(), self.dfg_signal_slider.value() / 100.0,
                 self.coupling_kappa(), self.delta_k(),
-                *self.fwm_gammas(),
+                *self.fwm_gammas(), self.fwm_saturation(),
             )
         elif name.endswith("差频"):
             self.canvas.reset_dfg(
@@ -2533,7 +2554,8 @@ class MainWindow(LabWindow):
                 if self.canvas.fwm_coupled is None:
                     self.reset_space()
                 try:
-                    self.canvas.fwm_coupled.step(self.steps_slider.value())
+                    self.canvas.fwm_coupled.step(
+                        self.steps_slider.value(), phase_limit=0.02)
                 except NumericalDivergence:
                     sim = self.canvas.fwm_coupled
                     if sim.dz > 0.00025:

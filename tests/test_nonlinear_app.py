@@ -466,6 +466,14 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertFalse(self.window.paused)
         self.assertFalse(self.window.canvas.fwm_coupled.diverged)
 
+    def test_fwm_saturation_slider_reaches_the_coupling(self):
+        self.window.space_process_combo.setCurrentText("四波混频")
+        self.assertIsNone(self.window.canvas.fwm_coupled.couplings[0].saturation)
+        self.window.fwm_saturation_slider.setValue(30)
+        self.assertAlmostEqual(
+            self.window.canvas.fwm_coupled.couplings[0].saturation, 3.0,
+            places=9)
+
     def test_phase_view_shows_the_colour_legend(self):
         self.window.space_process_combo.setCurrentText("双场倍频")
         self.assertTrue(self.window.phase_strip.isHidden())

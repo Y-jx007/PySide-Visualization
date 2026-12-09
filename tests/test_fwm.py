@@ -72,6 +72,22 @@ class TestFWMAnalytic(unittest.TestCase):
         self.assertLess(abs(sim.total((0.0, 1.0, -1.0)) - q_si) / abs(q_si),
                         1e-9)
 
+    def test_saturation_suppresses_the_collapse_and_keeps_mr(self):
+        sim = fwm_system(n=128, extent=16.0, kappa=1.0, gamma=1.0,
+                         detune=0.0, dz=0.01,
+                         width=2.0, gaussian=True,
+                         amplitude_pump=0.85, amplitude_signal=0.09,
+                         saturation=2.0)
+        q_p2s = sim.total((1.0, 2.0, 0.0))
+        q_si = sim.total((0.0, 1.0, -1.0))
+        sim.step(200)
+        self.assertTrue(np.isfinite(sim.to_numpy(0)).all())
+        self.assertLess(abs(sim.total((1.0, 2.0, 0.0)) - q_p2s) / q_p2s,
+                        1e-6)
+        self.assertLess(abs(sim.total((0.0, 1.0, -1.0)) - q_si) / abs(q_si),
+                        1e-6)
+        self.assertLess(float(np.max(np.abs(sim.to_numpy(0)))), 20.0)
+
     def test_gamma_dispersion_keeps_manley_rowe(self):
         sim = fwm_system(n=64, extent=16.0, kappa=1.0, detune=2.0, dz=0.005,
                          width=2.0, gaussian=True,

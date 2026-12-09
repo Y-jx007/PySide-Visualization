@@ -209,7 +209,8 @@ class FWMCoupling(Coupling):
     """
 
     def __init__(self, ip=0, isig=1, iidler=2, kappa=1.0, detune=0.0,
-                 gamma=0.0, gamma_p=None, gamma_s=None, gamma_i=None):
+                 gamma=0.0, gamma_p=None, gamma_s=None, gamma_i=None,
+                 saturation=None):
         self.ip = int(ip)
         self.isig = int(isig)
         self.iidler = int(iidler)
@@ -220,6 +221,13 @@ class FWMCoupling(Coupling):
         self.gamma_p = float(gamma if gamma_p is None else gamma_p)
         self.gamma_s = float(gamma if gamma_s is None else gamma_s)
         self.gamma_i = float(gamma if gamma_i is None else gamma_i)
+        self.saturation = (None if saturation is None
+                           else float(saturation))
+
+    def _effective(self, intensity):
+        if self.saturation is None or self.saturation <= 0.0:
+            return intensity
+        return intensity / (1.0 + intensity / self.saturation)
 
     def accumulate(self, arrays, z, out, ops):
         ap = arrays[self.ip]
@@ -227,9 +235,9 @@ class FWMCoupling(Coupling):
         a_i = arrays[self.iidler]
         phase = cmath.exp(-1j * self.detune * z)
         inverse = cmath.exp(1j * self.detune * z)
-        ip = ap * ops.conj(ap)
-        isig = a_s * ops.conj(a_s)
-        iid = a_i * ops.conj(a_i)
+        ip = self._effective(ap * ops.conj(ap))
+        isig = self._effective(a_s * ops.conj(a_s))
+        iid = self._effective(a_i * ops.conj(a_i))
         if self.gamma_p:
             out[self.ip] += 1j * self.gamma_p * (
                 ip + 2.0 * isig + 2.0 * iid) * ap
@@ -298,6 +306,10 @@ class CoupledNLSE:
             for name in ("gamma", "gamma_p", "gamma_s", "gamma_i"):
                 if not math.isfinite(float(getattr(c, name, 0.0))):
                     raise ValueError("%s must be finite" % name)
+            sat = getattr(c, "saturation", None)
+            if sat is not None and (not math.isfinite(float(sat))
+                                    or float(sat) <= 0.0):
+                raise ValueError("saturation must be finite and > 0")
         if not math.isfinite(self.dz) or self.dz <= 0.0:
             raise ValueError("dz must be finite and > 0")
 
@@ -384,9 +396,9 @@ class CoupledNLSE:
                 k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]
             )
 
-    def step(self, count=1):
-        h = self.dz
+    def step(self, count=1, phase_limit=None):
         for _ in range(int(count)):
+            h = self.dz if phase_limit is None else self._phase_limited_dz(phase_limit)
             if self.max_abs is not None:
                 saved = [(f.psi.clone() if hasattr(f.psi, "detach")
                           else f.psi.copy()) for f in self.fields]
@@ -407,6 +419,24 @@ class CoupledNLSE:
                     self.z, self.steps = saved_z, saved_steps
                 raise
         return [f.psi for f in self.fields]
+
+    def _phase_limited_dz(self, phase_limit):
+        """Choose a substep from the strongest local nonlinear rate."""
+        max_amp = 0.0
+        for f in self.fields:
+            if hasattr(f.psi, "detach"):
+                amp = float(f.psi.abs().max().item())
+            else:
+                amp = float(np.max(np.abs(f.psi)))
+            max_amp = max(max_amp, amp)
+        gamma_max = 0.0
+        kappa_max = 0.0
+        for c in self.couplings:
+            for name in ("gamma", "gamma_p", "gamma_s", "gamma_i"):
+                gamma_max = max(gamma_max, abs(float(getattr(c, name, 0.0))))
+            kappa_max = max(kappa_max, abs(float(getattr(c, "kappa", 0.0))))
+        rate = gamma_max * max_amp ** 2 + kappa_max * max_amp
+        return min(self.dz, float(phase_limit) / max(rate, 1e-12))
 
     def _check_finite(self):
         for f in self.fields:
@@ -519,7 +549,7 @@ def fwm_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
                coef1=0.5, coef2=0.5, coef3=0.5,
                amplitude_pump=1.0, amplitude_signal=0.05,
                width=1.6, gaussian=False, gamma=0.0,
-               gamma_p=None, gamma_s=None, gamma_i=None):
+               gamma_p=None, gamma_s=None, gamma_i=None, saturation=None):
     """Degenerate FWM: pump + signal inputs, idler initially empty.
 
     gamma > 0 enables SPM (1x) and XPM (2x) with the same magnitude as kappa
@@ -542,6 +572,7 @@ def fwm_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
          Field(psi_s, k2, coef2, "signal"),
          Field(np.zeros_like(psi_p), k2, coef3, "idler")],
         [FWMCoupling(0, 1, 2, kappa=kappa, detune=detune, gamma=gamma,
-                     gamma_p=gamma_p, gamma_s=gamma_s, gamma_i=gamma_i)],
+                     gamma_p=gamma_p, gamma_s=gamma_s, gamma_i=gamma_i,
+                     saturation=saturation)],
         dz=dz,
     )
