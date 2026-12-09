@@ -500,7 +500,12 @@ class EtaPlot(QWidget):
         self.setFixedHeight(78)
         self.zs = []
         self.etas = []
-        self.setToolTip("倍频能流份额 η = 2P₂/(P₁+2P₂) 随 z 的演化。")
+        self.title = "η 占比"
+        self.setToolTip("倍频/闲频能流份额 η 随 z 的演化。")
+
+    def set_title(self, title):
+        self.title = title
+        self.update()
 
     def set_data(self, zs, etas):
         self.zs = list(zs)
@@ -541,7 +546,7 @@ class EtaPlot(QWidget):
         painter.setPen(QPen(QColor(48, 112, 130), 1.8))
         painter.drawPolyline([QPointF(sx(z), sy(e)) for z, e in zip(self.zs, self.etas)])
         painter.setPen(QColor(110, 110, 110))
-        painter.drawText(QRectF(2, 1, 60, 12), Qt.AlignLeft, "η 占比")
+        painter.drawText(QRectF(2, 1, 60, 12), Qt.AlignLeft, self.title)
         painter.drawText(QRectF(2, plot.top() + 2, 28, 12), Qt.AlignRight,
                          "%.0f%%" % (100.0 * eta_max))
         painter.drawText(QRectF(2, plot.bottom() - 12, 28, 12), Qt.AlignRight, "0")
@@ -2175,13 +2180,14 @@ class MainWindow(LabWindow):
         if is_fwm:
             self.view_combo.setToolTip(
                 "简并四波混频：2ωₚ=ωₛ+ωᵢ，泵浦/信号高斯输入，闲频从零开始；"
-                "总强度 = Iₚ+Iₛ+Iᵢ；强度色标按总强度；η = Pᵢ/Pₚ(0)。"
-                "含 SPM/XPM（γ=κ）；相位对 |A|/max<0.5% 遮罩。"
+                "总强度 = Iₚ+Iₛ+Iᵢ；强度色标按总强度；ηᵢ = Pᵢ/Pₚ(0)。"
+                "闲频从零开始，由 MR 新增信号光子数等于 Pᵢ；含 SPM/XPM（γ=κ）。"
             )
         elif is_dfg:
             self.view_combo.setToolTip(
                 "三场差频：泵浦/信号两束高斯输入，闲频从零开始；"
-                "总强度 = Iₚ+Iₛ+Iᵢ；强度色标按总强度；η = Pᵢ/Pₚ(0)。"
+                "总强度 = Iₚ+Iₛ+Iᵢ；强度色标按总强度；ηᵢ = Pᵢ/Pₚ(0)。"
+                "闲频从零开始，由 MR 新增信号光子数等于 Pᵢ；"
                 "相位对 |A|/max<0.5% 遮罩，闲频初始相位无定义。"
             )
         elif is_sfg:
@@ -2222,6 +2228,7 @@ class MainWindow(LabWindow):
         self.sfg_amp2_slider.setVisible(is_sfg)
         self.dfg_signal_slider.setVisible(is_dfg or is_fwm)
         self.sfg_diffraction_note.setVisible(is_sfg or is_dfg or is_fwm)
+        self.eta_plot.set_title("ηᵢ 占比" if (is_dfg or is_fwm) else "η 占比")
         self.preset_combo.setVisible(not (is_sfg or is_dfg or is_fwm))
         self.noise_slider.setVisible(not (is_sfg or is_dfg or is_fwm))
         self.lattice_box.setVisible(not coupled)
@@ -2518,7 +2525,7 @@ class MainWindow(LabWindow):
                 else:
                     eta_text = "%.1f" % eta_pct
                 self.readout_label.setText(
-                    "四波混频 · η %s%% · MR 漂移 %.1e · 束宽 %.2f/%.2f/%.2f · z %.2f"
+                    "四波混频 · ηᵢ %s%% · MR 漂移 %.1e · 束宽 %.2f/%.2f/%.2f · z %.2f"
                     % (eta_text, mr, wp, ws, wi, z)
                 )
                 return
@@ -2562,7 +2569,7 @@ class MainWindow(LabWindow):
                 else:
                     eta_text = "%.1f" % eta_pct
                 self.readout_label.setText(
-                    "三场差频 · η %s%% · MR 漂移 %.1e · 束宽 %.2f/%.2f/%.2f · z %.2f"
+                    "三场差频 · ηᵢ %s%% · MR 漂移 %.1e · 束宽 %.2f/%.2f/%.2f · z %.2f"
                     % (eta_text, mr, wp, ws, wi, z)
                 )
                 return
