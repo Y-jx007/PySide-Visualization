@@ -456,11 +456,12 @@ class TestNonlinearWindow(unittest.TestCase):
         self.window.dfg_signal_slider.setValue(123)
         self.assertEqual(self.window.dfg_signal_slider.value_label.text(),
                          "0.123")
-        self.assertTrue(self.window.steps_slider.isHidden())
-        self.assertFalse(self.window.fwm_steps_slider.isHidden())
+        self.assertFalse(self.window.steps_slider.isHidden())
+        self.assertFalse(hasattr(self.window, "fwm_steps_slider"))
+        self.assertEqual(self.window.steps_slider.value(), 1)
         self.window.space_process_combo.setCurrentText("三场差频")
         self.assertFalse(self.window.steps_slider.isHidden())
-        self.assertTrue(self.window.fwm_steps_slider.isHidden())
+        self.assertEqual(self.window.steps_slider.value(), 3)
 
     def test_fwm_tick_advances_full_steps(self):
         self.window.space_process_combo.setCurrentText("四波混频")
@@ -468,7 +469,7 @@ class TestNonlinearWindow(unittest.TestCase):
         self.window.tick()
         self.assertAlmostEqual(
             self.window.canvas.fwm_coupled.z - z0,
-            self.window.fwm_steps_slider.value()
+            self.window.steps_slider.value()
             * self.window.canvas.fwm_coupled.dz,
             places=12)
 

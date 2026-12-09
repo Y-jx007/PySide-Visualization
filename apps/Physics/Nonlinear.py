@@ -546,7 +546,20 @@ class EtaPlot(QWidget):
             y = sy(eta_max * fraction)
             painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
         painter.setPen(QPen(QColor(48, 112, 130), 1.8))
-        painter.drawPolyline([QPointF(sx(z), sy(e)) for z, e in zip(self.zs, self.etas)])
+        points = [QPointF(sx(z), sy(e)) for z, e in zip(self.zs, self.etas)]
+        segments = []
+        start = 0
+        gap_limit = max(0.05, 0.08 * z_max)
+        for i in range(1, len(self.zs)):
+            gap = self.zs[i] - self.zs[i - 1]
+            if gap <= 0.0 or gap > gap_limit:
+                if i - start >= 2:
+                    segments.append(points[start:i])
+                start = i
+        if len(points) - start >= 2:
+            segments.append(points[start:])
+        for segment in segments:
+            painter.drawPolyline(segment)
         painter.setPen(QColor(110, 110, 110))
         painter.drawText(QRectF(2, 1, 60, 12), Qt.AlignLeft, self.title)
         painter.drawText(QRectF(2, plot.top() + 2, 28, 12), Qt.AlignRight,
@@ -1656,6 +1669,7 @@ class MainWindow(LabWindow):
         self._pending_reset = None
         self._frames = 0
         self._fps_clock = time.perf_counter()
+        self._steps_before_fwm = None
         self.init_ui()
         self.setMinimumSize(1000, 720)
         self.resize(1000, 720)
@@ -1888,12 +1902,6 @@ class MainWindow(LabWindow):
         )
         self.fwm_saturation_slider.setVisible(False)
         coupled_layout.addWidget(self.fwm_saturation_slider)
-        self.fwm_steps_slider = LabeledSlider("每帧步数", 1, 6, 1)
-        self.fwm_steps_slider.setVisible(False)
-        self.fwm_steps_slider.setToolTip(
-            "FWM 单帧步数；默认 1，避免三场 RK4 每帧过重。"
-        )
-        coupled_layout.addWidget(self.fwm_steps_slider)
         self.delta_k_slider = LabeledSlider(
             "相位失配 Δk", -200, 200, 0, formatter=lambda v: "%+.1f" % (v / 10.0)
         )
@@ -2295,8 +2303,13 @@ class MainWindow(LabWindow):
                        self.fwm_gamma_i_slider):
             slider.setVisible(is_fwm)
         self.fwm_saturation_slider.setVisible(is_fwm)
-        self.fwm_steps_slider.setVisible(is_fwm)
-        self.steps_slider.setVisible(not is_fwm)
+        self.steps_slider.setVisible(True)
+        if is_fwm and self._steps_before_fwm is None:
+            self._steps_before_fwm = self.steps_slider.value()
+            self.steps_slider.setValue(1)
+        elif not is_fwm and self._steps_before_fwm is not None:
+            self.steps_slider.setValue(self._steps_before_fwm)
+            self._steps_before_fwm = None
         self.sfg_diffraction_note.setVisible(is_sfg or is_dfg or is_fwm)
         self.eta_plot.set_title("ηᵢ 占比" if (is_dfg or is_fwm) else "η 占比")
         self.preset_combo.setVisible(not (is_sfg or is_dfg or is_fwm))
@@ -2569,7 +2582,7 @@ class MainWindow(LabWindow):
                     self.reset_space()
                 try:
                     self.canvas.fwm_coupled.step(
-                        self.fwm_steps_slider.value())
+                        self.steps_slider.value())
                 except NumericalDivergence:
                     sim = self.canvas.fwm_coupled
                     if sim.dz > 0.00025:
