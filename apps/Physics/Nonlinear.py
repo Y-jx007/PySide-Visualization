@@ -15,7 +15,7 @@ import time
 import numpy as np
 
 from PySide6.QtCore import QEvent
-from PySide6.QtGui import QFont, QImage
+from PySide6.QtGui import QFont, QImage, QPalette
 
 from common.lab_window import LabWindow
 from common.qt_base import (
@@ -39,23 +39,6 @@ SINGLE_VIEWS = ("场", "动量谱")
 COUPLED_VIEWS = ("基频", "倍频", "总强度", "相位 A₁", "相位 A₂")
 PHASE_LUT_SIZE = 720
 PHASE_GAIN = 1.5           # Oklab 相位色按 |A|/max 调制，和 Schrödinger 一致
-
-APP_QSS = """
-QMainWindow, QWidget { background-color: #ffffff; }
-QGroupBox { background-color: #ffffff; border: 1px solid #d9d9d9;
-            border-radius: 5px; margin-top: 10px; padding-top: 6px; }
-QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left;
-                   left: 10px; padding: 0 4px; color: #4a4a4a; }
-QComboBox { padding-left: 6px; }
-QScrollArea, QScrollArea > QWidget > QWidget { background: #ffffff;
-                                               border: none; }
-QTabWidget::pane { border: 1px solid #d9d9d9; background: #ffffff; }
-QTabBar::tab { background: #f4f4f4; border: 1px solid #d9d9d9;
-               padding: 3px 10px; }
-QTabBar::tab:selected { background: #ffffff; }
-QStatusBar { background: #ffffff; border-top: 1px solid #e4e4e4; }
-QToolTip { background: #ffffff; color: #333333; border: 1px solid #c9c9c9; }
-"""
 
 MIX_HTML = {
     "孪生光束": (
@@ -1050,7 +1033,7 @@ class MainWindow(LabWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("非线性光学 · 空间孤子 / 时间孤子 / 倍频")
-        self.setStyleSheet(APP_QSS)
+        self.setStyleSheet("")
         self.canvas = OpticsCanvas(self)
         self.mode = MODES[0]
         self.paused = False
@@ -1072,22 +1055,24 @@ class MainWindow(LabWindow):
     # ---------- 界面 ----------
     def init_ui(self):
         central = QWidget()
+        palette = central.palette()
+        palette.setColor(QPalette.Window, QColor(255, 255, 255))
+        palette.setColor(QPalette.Base, QColor(255, 255, 255))
+        central.setPalette(palette)
+        central.setAutoFillBackground(True)
+        self.setPalette(palette)
         root = QHBoxLayout(central)
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(8)
 
         panel = QWidget()
         panel.setFixedWidth(330)
-        panel.setAttribute(Qt.WA_StyledBackground, True)
-        panel.setStyleSheet("background-color: #ffffff;")
         column = QVBoxLayout(panel)
-        column.setContentsMargins(0, 2, 0, 0)
+        column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(6)
 
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(MODES)
-        self.mode_combo.setFixedWidth(150)
-        self.mode_combo.setFixedHeight(28)
         self.mode_combo.currentTextChanged.connect(self.on_mode)
 
         self.stack = QStackedWidget()
@@ -1100,7 +1085,6 @@ class MainWindow(LabWindow):
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidget(self.stack)
-        scroll.viewport().setStyleSheet("background-color: #ffffff;")
         column.addWidget(scroll, 1)
 
         # 默认 Sans Serif 在部分 Windows 上会整段丢掉 ∂/ψ；Segoe UI Symbol 有完整数学字形。
@@ -1123,19 +1107,15 @@ class MainWindow(LabWindow):
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(6)
         header_widget = QWidget()
-        header_widget.setFixedHeight(28)
         header = QHBoxLayout(header_widget)
         header.setContentsMargins(0, 0, 8, 0)
-        header.setSpacing(0)
         header.addWidget(self.mode_combo)
-        header.addSpacing(10)
         for button in self.header_buttons:
-            button.setFixedWidth(74)
-            button.setFixedHeight(28)
             header.addWidget(button)
         header.addStretch(1)
         right.addWidget(header_widget)
-        right.addWidget(self.canvas, 1)
+        right.addWidget(self.canvas)
+        right.addStretch(1)
         root.addLayout(right, 1)
         self.setCentralWidget(central)
         # 面板此时才挂到窗口下，findChildren 才能拿到全部 QSlider。
@@ -1147,22 +1127,15 @@ class MainWindow(LabWindow):
 
         self.readout_label = QLabel("")
         self.fps_label = QLabel("")
-        self.fps_label.setStyleSheet("padding-left: 14px;")
         self.backend_label = QLabel("")
         if not self.canvas.torch_ok:
             self.backend_label.setText("CPU 384²")
-            self.backend_label.setStyleSheet(
-                "color: #9a5b1f; padding-right: 10px;")
             self.backend_label.setToolTip(
                 "没有 CUDA/torch：单场回退到 384² NumPy，帧率会明显低于 640² GPU。"
             )
             self.statusBar().addPermanentWidget(self.backend_label)
         self.statusBar().addPermanentWidget(self.readout_label)
         self.statusBar().addPermanentWidget(self.fps_label)
-        self.statusBar().setStyleSheet(
-            "QStatusBar { background-color: #ffffff; border-top: 1px solid #e4e4e4; }"
-            "QStatusBar QLabel { background: transparent; }"
-        )
         self.statusBar().showMessage(TIPS[self.mode])
 
     def eventFilter(self, obj, event):
@@ -1188,7 +1161,6 @@ class MainWindow(LabWindow):
 
         self.space_process_combo = QComboBox()
         self.space_process_combo.addItems(SPACE_PROCESSES)
-        self.space_process_combo.setFixedHeight(28)
         self.space_process_combo.currentTextChanged.connect(self.on_space_process)
         self.space_process_combo.setToolTip(
             "单场：Kerr/饱和自聚焦；双场：基频与倍频的二维耦合传播（χ²）。"
@@ -1449,7 +1421,6 @@ class MainWindow(LabWindow):
         self.poling_slider.valueChanged.connect(self.on_poling)
         qpm_layout.addWidget(self.poling_slider)
         self.poling_note = QLabel("")
-        self.poling_note.setStyleSheet("color: #6e6e6e; font-size: 10px;")
         qpm_layout.addWidget(self.poling_note)
         column.addWidget(qpm_box)
 
