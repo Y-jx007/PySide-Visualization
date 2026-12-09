@@ -293,6 +293,34 @@ class SpectrumCanvas(QWidget):
         self.freq, self.red, self.blue = freq, red, blue
         self.update()
 
+    @staticmethod
+    def _log_bins(freq, red, blue, bins=180, xmin=-2.0, xmax=1.2):
+        """Average PSD in log-frequency bins: fewer vertices, no fake peaks."""
+        mask = freq > 0.0
+        f = freq[mask]
+        if len(f) < 2:
+            return f, red[mask], blue[mask]
+        logf = np.log10(f)
+        keep = (logf >= xmin) & (logf <= xmax)
+        f = f[keep]
+        logf = logf[keep]
+        r = red[mask][keep]
+        b = blue[mask][keep]
+        if len(f) < 2:
+            return f, r, b
+        index = np.floor(
+            (logf - xmin) / (xmax - xmin) * bins).astype(np.int64)
+        index = np.clip(index, 0, bins - 1)
+        count = np.bincount(index, minlength=bins).astype(np.float64)
+        sum_r = np.bincount(index, weights=r, minlength=bins)
+        sum_b = np.bincount(index, weights=b, minlength=bins)
+        used = count > 0
+        centers = 10.0 ** (
+            xmin + (np.arange(bins) + 0.5) / bins * (xmax - xmin))
+        return (centers[used],
+                sum_r[used] / count[used],
+                sum_b[used] / count[used])
+
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
@@ -302,15 +330,16 @@ class SpectrumCanvas(QWidget):
         h = max(1, self.height() - top - bottom)
         p.setPen(QColor(45, 65, 70))
         p.setFont(QFont("Microsoft YaHei", 9))
-        p.drawText(left, 16, "远场功率谱（16 方向平均，FFT；共同归一化）")
+        p.drawText(left, 16, "远场功率谱（Welch 平均，对数分箱，16 方向）")
         if self.freq is None or len(self.freq) < 8:
             p.drawText(left + 10, top + h // 2, "积累频谱数据…")
             p.end()
             return
-        mask = self.freq > 0
-        f = self.freq[mask]
-        red = self.red[mask]
-        blue = self.blue[mask]
+        f, red, blue = self._log_bins(self.freq, self.red, self.blue)
+        if len(f) < 2:
+            p.drawText(left + 10, top + h // 2, "积累频谱数据…")
+            p.end()
+            return
         xmin, xmax = -2.0, 1.2  # fixed Nyquist range; do not rescale per frame
         def xmap(freq):
             return left + (math.log10(max(freq, 1e-9)) - xmin) / (xmax - xmin) * w
@@ -363,10 +392,11 @@ class SpectrumCanvas(QWidget):
 
 
 class FarFieldSpectrum:
-    def __init__(self, n_fft=512, angles=16, dt=0.033):
+    def __init__(self, n_fft=1024, angles=16, dt=0.033):
         self.n_fft = n_fft
         self.angles = angles
         self.dt = dt
+        self.n_pad = 2048
         self.red = deque(maxlen=n_fft)
         self.blue = deque(maxlen=n_fft)
 
@@ -381,18 +411,42 @@ class FarFieldSpectrum:
         self.red.append(np.asarray(f["e_par"], dtype=np.float64))
         self.blue.append(np.asarray(f["e_perp"], dtype=np.float64))
 
+    def _welch(self, samples):
+        """Overlapping Hann segments + zero padding, averaged in power.
+
+        The zero padding only interpolates the same physical resolution;
+        the overlapping segments reduce the single-window variance.
+        """
+        n = len(samples)
+        seg_len = min(512, n)
+        if seg_len < 32:
+            return None
+        step = max(1, seg_len // 2)
+        starts = range(0, n - seg_len + 1, step)
+        window = np.hanning(seg_len)[:, None, None]
+        power = None
+        count = 0
+        for start in starts:
+            segment = samples[start:start + seg_len]
+            segment = segment - np.mean(segment, axis=0, keepdims=True)
+            spec = np.abs(np.fft.rfft(
+                segment * window, n=self.n_pad, axis=0)) ** 2
+            spec = spec.sum(axis=(1, 2)) / max(1, self.angles)
+            power = spec if power is None else power + spec
+            count += 1
+        return power / max(1, count)
+
     def data(self):
         n = len(self.red)
         if n < 96:
             return None
-        arr_r = np.asarray(self.red) - np.mean(self.red, axis=0, keepdims=True)
-        arr_b = np.asarray(self.blue) - np.mean(self.blue, axis=0, keepdims=True)
-        window = np.hanning(n)[:, None, None]
-        spec_r = np.abs(np.fft.rfft(arr_r * window, axis=0)) ** 2
-        spec_b = np.abs(np.fft.rfft(arr_b * window, axis=0)) ** 2
-        spec_r = spec_r.sum(axis=(1, 2)) / max(1, self.angles)
-        spec_b = spec_b.sum(axis=(1, 2)) / max(1, self.angles)
-        freq = np.fft.rfftfreq(n, d=self.dt)
+        arr_r = np.asarray(self.red)
+        arr_b = np.asarray(self.blue)
+        spec_r = self._welch(arr_r)
+        spec_b = self._welch(arr_b)
+        if spec_r is None or spec_b is None:
+            return None
+        freq = np.fft.rfftfreq(self.n_pad, d=self.dt)
         # One common normalisation for both spectra.  Normalising each curve
         # by its own maximum would destroy the bremsstrahlung/synchrotron
         # relative intensity.
