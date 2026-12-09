@@ -327,19 +327,20 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertEqual(self.window.view_combo.currentText(), "场")
         self.assertTrue(self.window.coupled_box.isHidden())
 
-    def test_shared_scale_keeps_a_weak_harmonic_faint(self):
-        self.window.preset_combo.setCurrentText("单束")
-        self.window.space_process_combo.setCurrentText("双场倍频")
-        self.window.canvas.coupled.step(1)
-        self.window.view_combo.setCurrentText("倍频")
-        self.window.shared_scale_check.setChecked(True)
-        self.window.canvas._render_coupled()
-        bright = self.window.canvas.image().pixelColor(320, 320)
-        self.assertGreater(bright.red() + bright.green() + bright.blue(), 600)
-        self.window.shared_scale_check.setChecked(False)
-        self.window.canvas._render_coupled()
-        dark = self.window.canvas.image().pixelColor(320, 320)
-        self.assertLess(dark.red() + dark.green() + dark.blue(), 450)
+    def test_weak_harmonic_uses_total_intensity_scale(self):
+        self.window.space_process_combo.setCurrentText("三场和频")
+        sim = self.window.canvas.sfg_coupled
+        shape = sim.fields[0].psi.shape
+        sim.fields[0].psi = sim.ops.from_numpy(
+            np.full(shape, 0.01 + 0.0j, dtype=np.complex128))
+        sim.fields[1].psi = sim.ops.from_numpy(
+            np.full(shape, 0.8 + 0.0j, dtype=np.complex128))
+        sim.fields[2].psi = sim.ops.from_numpy(
+            np.full(shape, 0.3 + 0.0j, dtype=np.complex128))
+        self.window.view_combo.setCurrentText("A₃ 强度")
+        self.window.canvas.render_frame()
+        colour = self.window.canvas.image().pixelColor(320, 320)
+        self.assertGreater(colour.red() + colour.green() + colour.blue(), 200)
 
     def test_space_subprocess_back_to_single(self):
         self.window.space_process_combo.setCurrentText("双场倍频")

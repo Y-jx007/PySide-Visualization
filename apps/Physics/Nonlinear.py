@@ -921,18 +921,18 @@ class OpticsCanvas(ArrayCanvas):
         self._coupled_metrics = (eta, mr, w1, w2, sim.z)
         self._record_eta(sim.z, eta)
         view = self.space_view
-        shared = self.window.shared_scale_check.isChecked()
-        ref1 = self._reference_torch(i1) if shared else None
+        total_field = i1 + i2
+        reference = self._reference_torch(total_field)
         if view.startswith("相位"):
             first = view.endswith("A₁")
             image = self._phase_image_torch(psi1 if first else psi2,
                                             i1 if first else i2)
         elif view == "基频":
-            image = self._palette_image_torch(i1, PALETTE, ref1)
+            image = self._palette_image_torch(i1, PALETTE, reference)
         elif view == "倍频":
-            image = self._palette_image_torch(i2, PALETTE, ref1)
+            image = self._palette_image_torch(i2, PALETTE, reference)
         else:
-            image = self._palette_image_torch(i1 + i2, PALETTE, None)
+            image = self._palette_image_torch(total_field, PALETTE, reference)
         self.set_array(np.ascontiguousarray(image))
 
     def _reference_numpy(self, field):
@@ -971,8 +971,8 @@ class OpticsCanvas(ArrayCanvas):
         self._coupled_metrics = (eta, mr, w1, w2, sim.z)
         self._record_eta(sim.z, eta)
         view = self.space_view
-        shared = self.window.shared_scale_check.isChecked()
-        ref1 = self._reference_numpy(i1) if shared else None
+        total_field = i1 + i2
+        reference = self._reference_numpy(total_field)
         if view.startswith("相位"):
             field = a1 if view.endswith("A₁") else a2
             phase = np.angle(field)
@@ -988,11 +988,11 @@ class OpticsCanvas(ArrayCanvas):
                 np.clip(rgb * scale, 0.0, 255.0).astype(np.uint8)))
             return
         if view == "基频":
-            image = self._palette_image_numpy(i1, PALETTE, ref1)
+            image = self._palette_image_numpy(i1, PALETTE, reference)
         elif view == "倍频":
-            image = self._palette_image_numpy(i2, PALETTE, ref1)
+            image = self._palette_image_numpy(i2, PALETTE, reference)
         else:
-            image = self._palette_image_numpy(i1 + i2, PALETTE, None)
+            image = self._palette_image_numpy(total_field, PALETTE, reference)
         self.set_array(np.ascontiguousarray(image))
 
     def _render_coupled(self):
@@ -1027,8 +1027,8 @@ class OpticsCanvas(ArrayCanvas):
         self._sfg_fields = None
         self._record_eta(sim.z, eta)
         view = self.space_view
-        shared = self.window.shared_scale_check.isChecked()
-        ref1 = self._reference_torch(i1) if shared else None
+        total_field = i1 + i2 + i3
+        reference = self._reference_torch(total_field)
         if view.startswith("相位"):
             if view.endswith("A₃"):
                 field, intensity = psi3, i3
@@ -1038,13 +1038,13 @@ class OpticsCanvas(ArrayCanvas):
                 field, intensity = psi1, i1
             image = self._phase_image_torch(field, intensity)
         elif view == "A₂ 强度":
-            image = self._palette_image_torch(i2, PALETTE, ref1)
+            image = self._palette_image_torch(i2, PALETTE, reference)
         elif view == "A₃ 强度":
-            image = self._palette_image_torch(i3, PALETTE, ref1)
+            image = self._palette_image_torch(i3, PALETTE, reference)
         elif view == "总强度":
-            image = self._palette_image_torch(i1 + i2 + i3, PALETTE, ref1)
+            image = self._palette_image_torch(total_field, PALETTE, reference)
         else:
-            image = self._palette_image_torch(i1, PALETTE, ref1)
+            image = self._palette_image_torch(i1, PALETTE, reference)
         self.set_array(np.ascontiguousarray(image))
 
     def _render_sfg_numpy(self, sim):
@@ -1068,8 +1068,8 @@ class OpticsCanvas(ArrayCanvas):
         self._sfg_metrics = (eta, mr, w1, w2, w3, sim.z)
         self._record_eta(sim.z, eta)
         view = self.space_view
-        shared = self.window.shared_scale_check.isChecked()
-        ref1 = self._reference_numpy(i1) if shared else None
+        total_field = i1 + i2 + i3
+        reference = self._reference_numpy(total_field)
         if view.startswith("相位"):
             if view.endswith("A₃"):
                 field, intensity = a3, i3
@@ -1087,13 +1087,13 @@ class OpticsCanvas(ArrayCanvas):
             scale = (mag * PHASE_GAIN * gate)[..., None]
             image = np.clip(rgb * scale, 0.0, 255.0).astype(np.uint8)
         elif view == "A₂ 强度":
-            image = self._palette_image_numpy(i2, PALETTE, ref1)
+            image = self._palette_image_numpy(i2, PALETTE, reference)
         elif view == "A₃ 强度":
-            image = self._palette_image_numpy(i3, PALETTE, ref1)
+            image = self._palette_image_numpy(i3, PALETTE, reference)
         elif view == "总强度":
-            image = self._palette_image_numpy(i1 + i2 + i3, PALETTE, ref1)
+            image = self._palette_image_numpy(total_field, PALETTE, reference)
         else:
-            image = self._palette_image_numpy(i1, PALETTE, ref1)
+            image = self._palette_image_numpy(i1, PALETTE, reference)
         self.set_array(np.ascontiguousarray(image))
 
     def _render_sfg(self):
@@ -1359,7 +1359,7 @@ class MainWindow(LabWindow):
         self.space_process_combo.addItems(SPACE_PROCESSES)
         self.space_process_combo.currentTextChanged.connect(self.on_space_process)
         self.space_process_combo.setToolTip(
-            "单场：Kerr/饱和自聚焦；双场：基频与倍频的二维耦合传播（χ²）。"
+            "单场：Kerr/饱和自聚焦；双场：SHG；三场：SFG（ω₃=ω₁+ω₂）。"
         )
         process_row = QHBoxLayout()
         process_row.setSpacing(6)
@@ -1460,14 +1460,6 @@ class MainWindow(LabWindow):
         self.coupling_kappa_slider.slider.sliderReleased.connect(
             self.end_coupled_drag)
         coupled_layout.addWidget(self.coupling_kappa_slider)
-        self.shared_scale_check = QCheckBox("统一色标（按基频）")
-        self.shared_scale_check.setChecked(True)
-        self.shared_scale_check.setToolTip(
-            "开：倍频与基频共用基频的 99.5 分位标尺，弱倍频不会被拉亮；"
-            "关：各视图独立归一化。"
-        )
-        self.shared_scale_check.toggled.connect(self.on_shared_scale)
-        coupled_layout.addWidget(self.shared_scale_check)
         self.eta_plot = EtaPlot()
         coupled_layout.addWidget(self.eta_plot)
         self.coupled_box.setVisible(False)
@@ -1777,13 +1769,13 @@ class MainWindow(LabWindow):
         if is_sfg:
             self.view_combo.setToolTip(
                 "三场和频：A₁/A₂ 是两束高斯泵浦，A₃ 从零开始；"
-                "总强度 = I₁+I₂+I₃；η = P₃/P₁(0)。"
+                "总强度 = I₁+I₂+I₃；强度色标按总强度；η = P₃/P₁(0)。"
                 "相位对 |A|/max<0.5% 遮罩，A₃(0)=0 时没有有效相位。"
             )
         elif coupled:
             self.view_combo.setToolTip(
-                "双场：基频/倍频各自按 99.5 分位自动归一化，"
-                "早期很弱的倍频也会被拉亮；总强度 = I₁+I₂；相位固定 −π…+π。"
+                "双场：基频/倍频/总强度共用总强度 I₁+I₂ 的 99.5 分位色标；"
+                "总强度 = I₁+I₂；相位固定 −π…+π。"
             )
         else:
             self.view_combo.setToolTip(
@@ -1800,14 +1792,6 @@ class MainWindow(LabWindow):
         self.sfg_diffraction_note.setVisible(is_sfg)
         self.preset_combo.setVisible(not is_sfg)
         self.noise_slider.setVisible(not is_sfg)
-        self.shared_scale_check.setText(
-            "统一色标（按 A₁）" if is_sfg else "统一色标（按基频）")
-        self.shared_scale_check.setToolTip(
-            "开：所有强度视图共用 A₁ 的 99.5 分位标尺；关：各自归一化。"
-            if is_sfg else
-            "开：倍频与基频共用基频的 99.5 分位标尺，弱倍频不会被拉亮；"
-            "关：各视图独立归一化。"
-        )
         self.lattice_box.setVisible(not coupled)
         self.lattice_depth_slider.setEnabled(
             (not coupled) and self.lattice_check.isChecked())
@@ -1837,11 +1821,6 @@ class MainWindow(LabWindow):
             self.canvas.set_coupled_params(self.coupling_kappa(), self.delta_k())
         else:
             return
-        if self.mode == "空间孤子":
-            self.canvas.render_frame()
-            self.update_readout()
-
-    def on_shared_scale(self, _checked):
         if self.mode == "空间孤子":
             self.canvas.render_frame()
             self.update_readout()
