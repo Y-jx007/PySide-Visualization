@@ -1860,7 +1860,7 @@ class MainWindow(LabWindow):
         self.sfg_amp2_slider.setVisible(False)
         coupled_layout.addWidget(self.sfg_amp2_slider)
         self.dfg_signal_slider = LabeledSlider(
-            "信号振幅", 2, 60, 20, formatter=lambda v: "%.2f" % (v / 100.0))
+            "信号振幅", 2, 600, 200, formatter=lambda v: "%.3f" % (v / 1000.0))
         self.dfg_signal_slider.valueChanged.connect(self.on_initial_param_changed)
         self.dfg_signal_slider.setVisible(False)
         coupled_layout.addWidget(self.dfg_signal_slider)
@@ -2296,6 +2296,7 @@ class MainWindow(LabWindow):
             slider.setVisible(is_fwm)
         self.fwm_saturation_slider.setVisible(is_fwm)
         self.fwm_steps_slider.setVisible(is_fwm)
+        self.steps_slider.setVisible(not is_fwm)
         self.sfg_diffraction_note.setVisible(is_sfg or is_dfg or is_fwm)
         self.eta_plot.set_title("ηᵢ 占比" if (is_dfg or is_fwm) else "η 占比")
         self.preset_combo.setVisible(not (is_sfg or is_dfg or is_fwm))
@@ -2428,13 +2429,13 @@ class MainWindow(LabWindow):
         name = self.space_process_combo.currentText()
         if name.startswith("四波"):
             self.canvas.reset_fwm(
-                self.amplitude(), self.dfg_signal_slider.value() / 100.0,
+                self.amplitude(), self.dfg_signal_slider.value() / 1000.0,
                 self.coupling_kappa(), self.delta_k(),
                 *self.fwm_gammas(), self.fwm_saturation(),
             )
         elif name.endswith("差频"):
             self.canvas.reset_dfg(
-                self.amplitude(), self.dfg_signal_slider.value() / 100.0,
+                self.amplitude(), self.dfg_signal_slider.value() / 1000.0,
                 self.coupling_kappa(), self.delta_k(),
             )
         elif name.endswith("和频"):

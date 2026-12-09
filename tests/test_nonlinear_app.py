@@ -451,6 +451,17 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertAlmostEqual(self.window.canvas.pulse.gamma, 0.40,
                                places=9)
 
+    def test_fwm_has_one_steps_slider_and_three_decimal_signal(self):
+        self.window.space_process_combo.setCurrentText("四波混频")
+        self.window.dfg_signal_slider.setValue(123)
+        self.assertEqual(self.window.dfg_signal_slider.value_label.text(),
+                         "0.123")
+        self.assertTrue(self.window.steps_slider.isHidden())
+        self.assertFalse(self.window.fwm_steps_slider.isHidden())
+        self.window.space_process_combo.setCurrentText("三场差频")
+        self.assertFalse(self.window.steps_slider.isHidden())
+        self.assertTrue(self.window.fwm_steps_slider.isHidden())
+
     def test_fwm_tick_advances_full_steps(self):
         self.window.space_process_combo.setCurrentText("四波混频")
         z0 = self.window.canvas.fwm_coupled.z
