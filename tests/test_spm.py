@@ -151,6 +151,28 @@ class TestSelfSteepening(unittest.TestCase):
         self.assertGreater(float(np.max(np.abs(steep.field - plain.field))),
                            1e-4)
 
+    def test_self_steepening_matches_the_declared_lhs_sign(self):
+        sim = TemporalNLSE(self_steepening=0.02)
+        field = np.exp(-((sim.t + 0.2) / 0.8) ** 2).astype(np.complex128)
+        intensity = np.abs(field) ** 2
+        steep = np.fft.ifft(
+            1j * sim.omega * np.fft.fft(intensity * field))
+        expected = 1j * sim.gamma * intensity * field
+        expected = expected + sim.gamma * sim.self_steepening * steep
+        np.testing.assert_allclose(
+            sim._nonlinear_derivative(field), expected, atol=1e-12)
+
+    def test_raman_derivative_matches_the_declared_effective_response(self):
+        sim = TemporalNLSE(raman=0.1)
+        field = np.exp(-((sim.t + 0.2) / 0.8) ** 2).astype(np.complex128)
+        intensity = np.abs(field) ** 2
+        delayed = np.fft.ifft(
+            np.fft.fft(intensity) * sim._raman_kernel()).real
+        expected = 1j * sim.gamma * (
+            intensity + sim.raman * (intensity - delayed)) * field
+        np.testing.assert_allclose(
+            sim._nonlinear_derivative(field), expected, atol=1e-12)
+
 
 if __name__ == "__main__":
     unittest.main()

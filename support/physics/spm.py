@@ -14,11 +14,23 @@ Spatial and temporal NLSE are the same equation with the transverse coordinate
 replaced by (retarded) time, so this module reuses the palette and split-step
 ideas of nls.py.
 
-The optional Raman term uses the delayed response
-R(t) = (1-f_R) delta(t) + f_R h_R(t), with h_R the standard damped-sine
-response (tau1, tau2).  Self-steepening adds the conservative term
--i gamma s d_t(|A|^2 A).  With either enabled the nonlinear step is RK4;
-without them the original fast split-step is used unchanged.
+The optional Raman term uses the delayed response.  With the
+e^{+i(kz - omega t)} convention used here, its effective nonlinear response is
+
+    N = I + f_R (I - h_R * I)
+
+so that the measured self-frequency shift is red for f_R > 0.  Equivalently
+R_eff = (1 + f_R) delta(t) - f_R h_R(t); this is the sign convention paired
+with the +i gamma N A term below.  h_R is the standard damped-sine response
+(tau1, tau2).
+
+Self-steepening is the conservative term on the left-hand side,
+
+    i A_z + ... + gamma N A - i gamma s d_t(|A|^2 A) = 0,
+    A_z = i gamma N A + gamma s d_t(|A|^2 A).
+
+With either enabled the nonlinear step is RK4; without them the original fast
+split-step is used unchanged.
 """
 from __future__ import annotations
 
@@ -235,6 +247,8 @@ class TemporalNLSE:
         if self.raman:
             delayed = np.fft.ifft(
                 np.fft.fft(intensity) * self._raman_kernel()).real
+            # For e^{+i(kz-omega t)} this sign gives the measured red Raman
+            # self-frequency shift; see the module docstring for R_eff.
             response = (intensity
                         + self.raman * (intensity - delayed))
         else:
