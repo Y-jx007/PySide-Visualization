@@ -180,31 +180,39 @@ class DFGCoupling(Coupling):
 
 
 class FWMCoupling(Coupling):
-    """Degenerate four-wave mixing: 2 wp = ws + wi (no SPM/XPM terms).
+    """Degenerate four-wave mixing: 2 wp = ws + wi.
 
-        dAp/dz = +2 i kappa Ap* As Ai e^{+i dk z}
-        dAs/dz =   i kappa Ap^2 Ai* e^{-i dk z}
-        dAi/dz =   i kappa Ap^2 As* e^{-i dk z}
+        dAp/dz = i Dp lap(Ap) + i gamma(|Ap|^2 + 2|As|^2 + 2|Ai|^2) Ap
+                 + 2 i kappa Ap* As Ai e^{+i dk z}
+        dAs/dz = i Ds lap(As) + i gamma(2|Ap|^2 + |As|^2 + 2|Ai|^2) As
+                 + i kappa Ap^2 Ai* e^{-i dk z}
+        dAi/dz = i Di lap(Ai) + i gamma(2|Ap|^2 + 2|As|^2 + |Ai|^2) Ai
+                 + i kappa Ap^2 As* e^{-i dk z}
 
-    with dk = ks + ki - 2 kp.  Two pump photons are destroyed per event, one
-    signal and one idler photon are created:
+    with dk = ks + ki - 2 kp.  gamma = 0 recovers the interaction-only model;
+    gamma > 0 adds SPM (coefficient 1) and XPM (coefficient 2).  In the UI
+    gamma is set equal to kappa, i.e. one common chi(3) coefficient.
+
+    Two pump photons are destroyed per event, one signal and one idler photon
+    are created:
 
         Pp + 2 Ps = const,  Ps - Pi = const,
         wp Pp + ws Ps + wi Pi = const.
 
     The factor 2 and the conjugate in the pump equation are required by this
-    photon bookkeeping; they are not copied from SHG/SFG.  SPM/XPM are omitted
-    deliberately: this is the minimal degenerate FWM coupling, not a full
-    nonlinear Schrodinger model of a chi(3) medium.
+    photon bookkeeping; they are not copied from SHG/SFG.  SPM/XPM are
+    phase-only, so they do not change the Manley-Rowe combinations.
     """
 
-    def __init__(self, ip=0, isig=1, iidler=2, kappa=1.0, detune=0.0):
+    def __init__(self, ip=0, isig=1, iidler=2, kappa=1.0, detune=0.0,
+                 gamma=0.0):
         self.ip = int(ip)
         self.isig = int(isig)
         self.iidler = int(iidler)
         self.indices = (self.ip, self.isig, self.iidler)
         self.kappa = float(kappa)
         self.detune = float(detune)
+        self.gamma = float(gamma)
 
     def accumulate(self, arrays, z, out, ops):
         ap = arrays[self.ip]
@@ -212,6 +220,15 @@ class FWMCoupling(Coupling):
         a_i = arrays[self.iidler]
         phase = cmath.exp(-1j * self.detune * z)
         inverse = cmath.exp(1j * self.detune * z)
+        ip = ap * ops.conj(ap)
+        isig = a_s * ops.conj(a_s)
+        iid = a_i * ops.conj(a_i)
+        if self.gamma:
+            out[self.ip] += 1j * self.gamma * (ip + 2.0 * isig + 2.0 * iid) * ap
+            out[self.isig] += 1j * self.gamma * (
+                2.0 * ip + isig + 2.0 * iid) * a_s
+            out[self.iidler] += 1j * self.gamma * (
+                2.0 * ip + 2.0 * isig + iid) * a_i
         out[self.ip] += 2j * self.kappa * ops.conj(ap) * a_s * a_i * inverse
         out[self.isig] += 1j * self.kappa * ap * ap * ops.conj(a_i) * phase
         out[self.iidler] += 1j * self.kappa * ap * ap * ops.conj(a_s) * phase
@@ -266,6 +283,8 @@ class CoupledNLSE:
                 raise ValueError("kappa must be finite")
             if not math.isfinite(float(getattr(c, "detune", 0.0))):
                 raise ValueError("detune must be finite")
+            if not math.isfinite(float(getattr(c, "gamma", 0.0))):
+                raise ValueError("gamma must be finite")
         if not math.isfinite(self.dz) or self.dz <= 0.0:
             raise ValueError("dz must be finite and > 0")
 
@@ -455,8 +474,13 @@ def dfg_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
 def fwm_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
                coef1=0.5, coef2=0.5, coef3=0.5,
                amplitude_pump=1.0, amplitude_signal=0.05,
-               width=1.6, gaussian=False):
-    """Degenerate FWM: pump + signal inputs, idler initially empty."""
+               width=1.6, gaussian=False, gamma=0.0):
+    """Degenerate FWM: pump + signal inputs, idler initially empty.
+
+    gamma > 0 enables SPM (1x) and XPM (2x) with the same magnitude as kappa
+    when callers pass gamma=kappa; the default keeps the interaction-only
+    model for backward-compatible tests.
+    """
     x, k2 = grid(n, extent)
     if gaussian:
         X, Y = np.meshgrid(x, x, indexing="xy")
@@ -472,6 +496,6 @@ def fwm_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
         [Field(psi_p, k2, coef1, "pump"),
          Field(psi_s, k2, coef2, "signal"),
          Field(np.zeros_like(psi_p), k2, coef3, "idler")],
-        [FWMCoupling(0, 1, 2, kappa=kappa, detune=detune)],
+        [FWMCoupling(0, 1, 2, kappa=kappa, detune=detune, gamma=gamma)],
         dz=dz,
     )

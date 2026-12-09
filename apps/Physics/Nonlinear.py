@@ -106,7 +106,7 @@ SPACE_FWM_HTML = (
     '<div style="font-size:12px; color:#1b1b1b;">∂Aₛ/∂z = iDₛ∇²Aₛ + iκAₚ²Aᵢ*&thinsp;e<sup>−iΔkz</sup></div>'
     '<div style="font-size:12px; color:#1b1b1b;">∂Aᵢ/∂z = iDᵢ∇²Aᵢ + iκAₚ²Aₛ*&thinsp;e<sup>−iΔkz</sup></div>'
     '<div style="font-size:10px; color:#4a4a4a; margin-top:4px;">'
-    "简并 FWM：2ωₚ=ωₛ+ωᵢ，Δk=kₛ+kᵢ−2kₚ；暂不含 SPM/XPM。</div>"
+    "简并 FWM：2ωₚ=ωₛ+ωᵢ，Δk=kₛ+kᵢ−2kₚ；含 SPM/XPM，γ=κ。</div>"
     '<div style="font-size:10px; color:#4a4a4a; margin-top:2px;">'
     "η = Pᵢ/Pₚ(0)；守恒：Pₚ+2Pₛ、Pₛ−Pᵢ。</div>"
 )
@@ -942,7 +942,8 @@ class OpticsCanvas(ArrayCanvas):
                 [Field(psi_p, k2, 0.5, "pump"),
                  Field(psi_s, k2, 0.5, "signal"),
                  Field(np.zeros_like(psi_p), k2, 0.5, "idler")],
-                [FWMCoupling(0, 1, 2, kappa=kappa, detune=detune)],
+                [FWMCoupling(0, 1, 2, kappa=kappa, detune=detune,
+                             gamma=kappa)],
                 dz=0.01,
             )
             if self.torch_ok:
@@ -972,6 +973,7 @@ class OpticsCanvas(ArrayCanvas):
         if self.fwm_coupled is not None:
             self.fwm_coupled.couplings[0].kappa = float(kappa)
             self.fwm_coupled.couplings[0].detune = float(detune)
+            self.fwm_coupled.couplings[0].gamma = float(kappa)
 
     def fwm_arrays(self):
         if self._fwm_fields is None and self.fwm_coupled is not None:
@@ -2174,7 +2176,7 @@ class MainWindow(LabWindow):
             self.view_combo.setToolTip(
                 "简并四波混频：2ωₚ=ωₛ+ωᵢ，泵浦/信号高斯输入，闲频从零开始；"
                 "总强度 = Iₚ+Iₛ+Iᵢ；强度色标按总强度；η = Pᵢ/Pₚ(0)。"
-                "不含 SPM/XPM；相位对 |A|/max<0.5% 遮罩。"
+                "含 SPM/XPM（γ=κ）；相位对 |A|/max<0.5% 遮罩。"
             )
         elif is_dfg:
             self.view_combo.setToolTip(

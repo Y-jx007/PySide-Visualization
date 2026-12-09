@@ -28,6 +28,48 @@ class TestFWMAnalytic(unittest.TestCase):
         self.assertLess(float(np.max(np.abs(sim.to_numpy(2) - expected_i))),
                         2e-3)
 
+    def test_spm_only_gives_the_expected_nonlinear_phase(self):
+        pump, gamma = 0.9, 1.0
+        sim = fwm_system(n=8, extent=8.0, kappa=0.0, gamma=gamma,
+                         detune=0.0, dz=0.002,
+                         coef1=0.0, coef2=0.0, coef3=0.0,
+                         amplitude_pump=pump, amplitude_signal=0.0)
+        sim.step(500)                       # z = 1
+        expected = pump * np.exp(1j * gamma * pump ** 2)
+        self.assertLess(float(np.max(np.abs(sim.to_numpy(0) - expected))),
+                        1e-10)
+        self.assertEqual(float(np.max(np.abs(sim.to_numpy(1)))), 0.0)
+        self.assertEqual(float(np.max(np.abs(sim.to_numpy(2)))), 0.0)
+
+    def test_xpm_phase_of_signal(self):
+        pump, signal, gamma = 0.9, 0.002, 1.0
+        sim = fwm_system(n=8, extent=8.0, kappa=0.0, gamma=gamma,
+                         detune=0.0, dz=0.002,
+                         coef1=0.0, coef2=0.0, coef3=0.0,
+                         amplitude_pump=pump, amplitude_signal=signal)
+        sim.step(500)                       # z = 1
+        theta = gamma * pump ** 2
+        self.assertLess(
+            float(np.max(np.abs(sim.to_numpy(0)
+                                - pump * np.exp(1j * theta)))), 2e-5)
+        self.assertLess(
+            float(np.max(np.abs(sim.to_numpy(1)
+                                - signal * np.exp(2j * theta)))), 2e-5)
+        self.assertEqual(float(np.max(np.abs(sim.to_numpy(2)))), 0.0)
+
+    def test_full_model_still_conserves_manley_rowe(self):
+        sim = fwm_system(n=64, extent=16.0, kappa=1.0, gamma=1.0,
+                         detune=2.0, dz=0.005,
+                         width=2.0, gaussian=True,
+                         amplitude_pump=0.9, amplitude_signal=0.05)
+        q_p2s = sim.total((1.0, 2.0, 0.0))
+        q_si = sim.total((0.0, 1.0, -1.0))
+        sim.step(100)
+        self.assertLess(abs(sim.total((1.0, 2.0, 0.0)) - q_p2s) / q_p2s,
+                        1e-9)
+        self.assertLess(abs(sim.total((0.0, 1.0, -1.0)) - q_si) / abs(q_si),
+                        1e-9)
+
     def test_rk4_error_falls_with_dz(self):
         def run(dz):
             sim = fwm_system(n=8, extent=8.0, kappa=1.0, detune=0.0, dz=dz,
