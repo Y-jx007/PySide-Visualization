@@ -29,7 +29,8 @@ from support.physics.nls import MODELS, NLSE, PALETTE, PRESETS, palette_lut
 from support.physics.mixing import PulseSHG, SFGMap, cascaded_phase_shift
 from support.physics.beam2d import CascadedBeam, TwinBeamField
 from support.physics.coupled import (
-    CoupledNLSE, DFGCoupling, Field, FWMCoupling, SFGCoupling, SHGCoupling, grid,
+    CoupledNLSE, DFGCoupling, Field, FWMCoupling, NumericalDivergence,
+    SFGCoupling, SHGCoupling, grid,
 )
 from support.physics.quantum import photon_difference_variance, shot_noise_variance
 from support.physics.shg import SHGMap, beam_lut
@@ -951,7 +952,7 @@ class OpticsCanvas(ArrayCanvas):
                 [FWMCoupling(0, 1, 2, kappa=kappa, detune=detune,
                              gamma=kappa, gamma_p=gamma_p,
                              gamma_s=gamma_s, gamma_i=gamma_i)],
-                dz=0.01,
+                dz=0.002, max_abs=20.0,
             )
             if self.torch_ok:
                 try:
@@ -968,6 +969,9 @@ class OpticsCanvas(ArrayCanvas):
             sim.fields[2].psi = sim.ops.zeros_like(sim.fields[0].psi)
             sim.z = 0.0
             sim.steps = 0
+            sim.dz = 0.002
+            sim.max_abs = 20.0
+            sim.diverged = False
             sim.couplings[0].gamma_p = float(
                 kappa if gamma_p is None else gamma_p)
             sim.couplings[0].gamma_s = float(
@@ -2513,7 +2517,15 @@ class MainWindow(LabWindow):
             if self.space_process_combo.currentText().startswith("四波"):
                 if self.canvas.fwm_coupled is None:
                     self.reset_space()
-                self.canvas.fwm_coupled.step(self.steps_slider.value())
+                try:
+                    self.canvas.fwm_coupled.step(self.steps_slider.value())
+                except NumericalDivergence:
+                    self.paused = True
+                    self.pause_button.setText("继续")
+                    self.readout_label.setText(
+                        "四波混频 · 数值发散，已暂停；降低 κ/γ、增大 Δk 或重置"
+                    )
+                    return
             elif self.space_process_combo.currentText().startswith("三场差频"):
                 if self.canvas.dfg_coupled is None:
                     self.reset_space()

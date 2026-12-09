@@ -10,7 +10,9 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from support.physics.coupled import fwm_system  # noqa: E402
+from support.physics.coupled import (  # noqa: E402
+    NumericalDivergence, fwm_system,
+)
 
 
 class TestFWMAnalytic(unittest.TestCase):
@@ -133,6 +135,18 @@ class TestFWMConservation(unittest.TestCase):
         self.assertLess(float(np.max(np.abs(sim.to_numpy(0) - exact_p))), 1e-12)
         self.assertLess(float(np.max(np.abs(sim.to_numpy(1) - exact_s))), 1e-12)
         self.assertEqual(float(np.max(np.abs(sim.to_numpy(2)))), 0.0)
+
+
+class TestFWMRunawayGuard(unittest.TestCase):
+    def test_runaway_field_raises_instead_of_overflowing(self):
+        sim = fwm_system(n=32, extent=16.0, kappa=1.0, gamma=1.0,
+                         detune=0.0, dz=0.01,
+                         width=2.0, gaussian=True,
+                         amplitude_pump=0.85, amplitude_signal=0.07)
+        sim.max_abs = 2.0
+        with self.assertRaises(NumericalDivergence):
+            sim.step(300)
+        self.assertTrue(sim.diverged)
 
 
 class TestFWMBackend(unittest.TestCase):

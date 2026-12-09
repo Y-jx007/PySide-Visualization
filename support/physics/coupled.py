@@ -78,6 +78,10 @@ class Field:
     name: str = ""
 
 
+class NumericalDivergence(RuntimeError):
+    """Raised when a coupled step produces non-finite or runaway fields."""
+
+
 class Coupling:
     """Base class: add d(psi_i)/dz contributions to `out`."""
 
@@ -243,11 +247,13 @@ class FWMCoupling(Coupling):
 class CoupledNLSE:
     """Fields + couplings advanced by half-diffraction / RK4 / half-diffraction."""
 
-    def __init__(self, fields, couplings, dz=0.01, z=0.0):
+    def __init__(self, fields, couplings, dz=0.01, z=0.0, max_abs=None):
         self.fields = list(fields)
         self.couplings = list(couplings)
         self.dz = float(dz)
         self.z = float(z)
+        self.max_abs = None if max_abs is None else float(max_abs)
+        self.diverged = False
         self.steps = 0
         self.backend = "numpy"
         self.ops = NumpyOps()
@@ -386,7 +392,25 @@ class CoupledNLSE:
             self._diffract(0.5 * h)
             self.z += h
             self.steps += 1
+            self._check_finite()
         return [f.psi for f in self.fields]
+
+    def _check_finite(self):
+        for f in self.fields:
+            if hasattr(f.psi, "detach"):
+                torch = self._torch
+                finite = bool(torch.isfinite(f.psi).all().item())
+                maxv = float(f.psi.abs().max().item())
+            else:
+                finite = bool(np.isfinite(f.psi).all())
+                maxv = float(np.max(np.abs(f.psi)))
+            if not finite:
+                self.diverged = True
+                raise NumericalDivergence("coupled field became non-finite")
+            if self.max_abs is not None and maxv > self.max_abs:
+                self.diverged = True
+                raise NumericalDivergence(
+                    "coupled field exceeded max_abs=%.3g" % self.max_abs)
 
     # ---------- observables ----------
     def power(self, index):

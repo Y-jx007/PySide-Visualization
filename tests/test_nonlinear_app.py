@@ -444,6 +444,13 @@ class TestNonlinearWindow(unittest.TestCase):
         self.window.fwm_gamma_i_slider.setValue(50)
         self.assertAlmostEqual(coupling.gamma_i, 0.5, places=9)
 
+    def test_fwm_runaway_pauses_instead_of_freezing(self):
+        self.window.space_process_combo.setCurrentText("四波混频")
+        self.window.canvas.fwm_coupled.max_abs = 0.5
+        self.window.tick()
+        self.assertTrue(self.window.paused)
+        self.assertIn("数值发散", self.window.readout_label.text())
+
     def test_phase_view_shows_the_colour_legend(self):
         self.window.space_process_combo.setCurrentText("双场倍频")
         self.assertTrue(self.window.phase_strip.isHidden())
