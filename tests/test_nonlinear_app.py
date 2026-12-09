@@ -268,6 +268,18 @@ class TestNonlinearWindow(unittest.TestCase):
         colour = self.window.canvas.image().pixelColor(320, 320)
         self.assertGreater(colour.red() + colour.green() + colour.blue(), 60)
 
+    def test_eta_plot_records_the_conversion_history(self):
+        self.window.space_process_combo.setCurrentText("双场倍频")
+        self.window.canvas.coupled.step(10)
+        self.window.canvas.render_frame()
+        self.window.update_readout()
+        self.assertGreater(len(self.window.eta_plot.zs), 1)
+        self.assertGreater(self.window.eta_plot.etas[-1], 0.0)
+        self.assertLessEqual(self.window.eta_plot.etas[-1], 1.0)
+        self.window.reset_space()
+        self.assertEqual(len(self.window.eta_plot.zs), 1)
+        self.assertEqual(self.window.eta_plot.etas[0], 0.0)
+
     def test_shared_scale_keeps_a_weak_harmonic_faint(self):
         self.window.preset_combo.setCurrentText("单束")
         self.window.space_process_combo.setCurrentText("双场倍频")

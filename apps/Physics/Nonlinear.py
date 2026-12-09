@@ -50,10 +50,6 @@ QPushButton { background-color: #ffffff; border: 1px solid #c9c9c9;
               border-radius: 4px; padding: 3px 10px; }
 QPushButton:hover { background-color: #f4f4f4; }
 QPushButton:pressed { background-color: #e8e8e8; }
-QComboBox { background-color: #ffffff; border: 1px solid #c9c9c9;
-            border-radius: 4px; padding: 2px 8px; }
-QComboBox QAbstractItemView { background: #ffffff;
-                              selection-background-color: #e8eef2; }
 QScrollArea, QScrollArea > QWidget > QWidget { background: #ffffff;
                                                border: none; }
 QTabWidget::pane { border: 1px solid #d9d9d9; background: #ffffff; }
@@ -452,11 +448,11 @@ class BeamStrip(QWidget):
 
 
 class PhaseStrip(QWidget):
-    """相位色带图例：−π … +π，并说明低强度遮罩。"""
+    """相位色带图例：−π … +π。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(34)
+        self.setFixedHeight(18)
         self.setToolTip(
             "Schrödinger 的 Oklab 色带（L=0.8, C=0.4）。"
             "亮度 = 1.5·|A|/max（超过 255 截断）；"
@@ -476,29 +472,22 @@ class PhaseStrip(QWidget):
         painter.setPen(QPen(QColor(214, 214, 214), 1))
         painter.setBrush(Qt.NoBrush)
         painter.drawRect(band)
-        font = painter.font()
-        font.setPointSizeF(7.5)
-        painter.setFont(font)
-        painter.setPen(QColor(110, 110, 110))
-        painter.drawText(QRectF(4, 16, 40, 14), Qt.AlignLeft, "−π")
-        painter.drawText(QRectF(rect.width() - 44, 16, 40, 14),
-                         Qt.AlignRight, "+π")
-        painter.drawText(QRectF(4, 16, rect.width() - 8, 14), Qt.AlignCenter,
-                         "相位 −π … +π · 亮度 ∝ |A|，低振幅渐隐")
         painter.end()
 
 
-class ShareBar(QWidget):
-    """基频/倍频能流份额条：η 很小时也能看出比例，不依赖图像归一化。"""
+class EtaPlot(QWidget):
+    """倍频占比 η 随传播距离 z 的曲线。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(32)
-        self.eta = 0.0
-        self.setToolTip("能流份额：基频 |A₁|² 与倍频 2|A₂|² 占 Q 的比例。")
+        self.setFixedHeight(78)
+        self.zs = []
+        self.etas = []
+        self.setToolTip("倍频能流份额 η = 2P₂/(P₁+2P₂) 随 z 的演化。")
 
-    def set_eta(self, eta):
-        self.eta = min(max(float(eta), 0.0), 1.0)
+    def set_data(self, zs, etas):
+        self.zs = list(zs)
+        self.etas = list(etas)
         self.update()
 
     def paintEvent(self, event):
@@ -506,29 +495,43 @@ class ShareBar(QWidget):
         painter.setRenderHint(QPainter.Antialiasing, True)
         rect = QRectF(self.rect())
         painter.fillRect(rect, QColor(255, 255, 255))
-        bar = QRectF(4.0, 3.0, max(10.0, rect.width() - 8.0), 10.0)
-        split = bar.left() + bar.width() * (1.0 - self.eta)
-        painter.fillRect(QRectF(bar.left(), bar.top(), split - bar.left(),
-                                bar.height()), QColor(48, 112, 130))
-        painter.fillRect(QRectF(split, bar.top(), bar.right() - split,
-                                bar.height()), QColor(152, 102, 216))
+        plot = QRectF(34.0, 14.0, max(20.0, rect.width() - 44.0),
+                      max(20.0, rect.height() - 30.0))
         painter.setPen(QPen(QColor(214, 214, 214), 1))
         painter.setBrush(Qt.NoBrush)
-        painter.drawRect(bar)
-        eta_pct = self.eta * 100.0
-        if eta_pct < 0.01:
-            eta_text = "%.4f" % eta_pct
-        elif eta_pct < 1.0:
-            eta_text = "%.3f" % eta_pct
-        else:
-            eta_text = "%.1f" % eta_pct
+        painter.drawRect(plot)
         font = painter.font()
         font.setPointSizeF(7.5)
         painter.setFont(font)
         painter.setPen(QColor(110, 110, 110))
-        painter.drawText(QRectF(4, 14, rect.width() - 8, 16), Qt.AlignCenter,
-                         "基频 %.1f%%   倍频 %s%%"
-                         % (100.0 - eta_pct, eta_text))
+        if len(self.zs) < 2:
+            painter.drawText(rect, Qt.AlignCenter, "η(z)  等待传播")
+            painter.end()
+            return
+        z_max = max(self.zs[-1], 1e-9)
+        eta_max = max(0.02, min(1.0, max(self.etas) * 1.1))
+
+        def sx(z):
+            return plot.left() + plot.width() * min(max(z / z_max, 0.0), 1.0)
+
+        def sy(eta):
+            return plot.bottom() - plot.height() * min(max(eta / eta_max, 0.0), 1.0)
+
+        painter.setPen(QPen(QColor(238, 238, 238), 1))
+        for fraction in (0.25, 0.5, 0.75):
+            y = sy(eta_max * fraction)
+            painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
+        painter.setPen(QPen(QColor(48, 112, 130), 1.8))
+        painter.drawPolyline([QPointF(sx(z), sy(e)) for z, e in zip(self.zs, self.etas)])
+        painter.setPen(QColor(110, 110, 110))
+        painter.drawText(QRectF(2, 1, 60, 12), Qt.AlignLeft, "η 占比")
+        painter.drawText(QRectF(2, plot.top() + 2, 28, 12), Qt.AlignRight,
+                         "%.0f%%" % (100.0 * eta_max))
+        painter.drawText(QRectF(2, plot.bottom() - 12, 28, 12), Qt.AlignRight, "0")
+        painter.drawText(QRectF(plot.right() - 60, plot.top() - 12, 60, 12),
+                         Qt.AlignRight, "%.1f%%" % (100.0 * self.etas[-1]))
+        painter.drawText(QRectF(plot.right() - 60, plot.bottom() + 1, 60, 12),
+                         Qt.AlignRight, "z %.2f" % z_max)
         painter.end()
 
 
@@ -690,6 +693,8 @@ class OpticsCanvas(ArrayCanvas):
         self.coupled_mr0 = 0.0
         self._coupled_fields = None
         self._coupled_metrics = None
+        self.z_history = []
+        self.eta_history = []
         self._coupled_lut = None
         self._coupled_lut_key = None
         self._phase_lut_torch = None
@@ -739,6 +744,18 @@ class OpticsCanvas(ArrayCanvas):
         self.coupled_mr0 = self.coupled.total((1.0, 2.0))
         self._coupled_fields = None
         self._coupled_metrics = None
+        self.z_history = []
+        self.eta_history = []
+
+    def _record_eta(self, z, eta):
+        if self.z_history and abs(z - self.z_history[-1]) < 1e-12:
+            self.eta_history[-1] = float(eta)
+        else:
+            self.z_history.append(float(z))
+            self.eta_history.append(float(eta))
+        if len(self.z_history) > 800:
+            self.z_history = self.z_history[::2]
+            self.eta_history = self.eta_history[::2]
 
     def coupled_arrays(self):
         """CPU copy of both fields, for the NumPy fallback path only."""
@@ -838,6 +855,7 @@ class OpticsCanvas(ArrayCanvas):
         w1 = float(torch.sqrt((i1 * r2).sum() / p1).item()) if p1 > 0.0 else 0.0
         w2 = float(torch.sqrt((i2 * r2).sum() / p2).item()) if p2 > 0.0 else 0.0
         self._coupled_metrics = (eta, mr, w1, w2, sim.z)
+        self._record_eta(sim.z, eta)
         view = self.space_view
         shared = self.window.shared_scale_check.isChecked()
         ref1 = self._reference_torch(i1) if shared else None
@@ -848,7 +866,7 @@ class OpticsCanvas(ArrayCanvas):
         elif view == "基频":
             image = self._palette_image_torch(i1, PALETTE, ref1)
         elif view == "倍频":
-            image = self._palette_image_torch(i2, "紫", ref1)
+            image = self._palette_image_torch(i2, PALETTE, ref1)
         else:
             image = self._palette_image_torch(i1 + i2, PALETTE, None)
         self.set_array(np.ascontiguousarray(image))
@@ -887,6 +905,7 @@ class OpticsCanvas(ArrayCanvas):
         w1 = float(np.sqrt(np.sum(i1 * r2) / p1)) if p1 > 0.0 else 0.0
         w2 = float(np.sqrt(np.sum(i2 * r2) / p2)) if p2 > 0.0 else 0.0
         self._coupled_metrics = (eta, mr, w1, w2, sim.z)
+        self._record_eta(sim.z, eta)
         view = self.space_view
         shared = self.window.shared_scale_check.isChecked()
         ref1 = self._reference_numpy(i1) if shared else None
@@ -907,7 +926,7 @@ class OpticsCanvas(ArrayCanvas):
         if view == "基频":
             image = self._palette_image_numpy(i1, PALETTE, ref1)
         elif view == "倍频":
-            image = self._palette_image_numpy(i2, "紫", ref1)
+            image = self._palette_image_numpy(i2, PALETTE, ref1)
         else:
             image = self._palette_image_numpy(i1 + i2, PALETTE, None)
         self.set_array(np.ascontiguousarray(image))
@@ -1062,6 +1081,8 @@ class MainWindow(LabWindow):
 
         panel = QWidget()
         panel.setFixedWidth(330)
+        panel.setAttribute(Qt.WA_StyledBackground, True)
+        panel.setStyleSheet("background-color: #ffffff;")
         column = QVBoxLayout(panel)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(6)
@@ -1082,6 +1103,7 @@ class MainWindow(LabWindow):
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidget(self.stack)
+        scroll.viewport().setStyleSheet("background-color: #ffffff;")
         column.addWidget(scroll, 1)
 
         # 默认 Sans Serif 在部分 Windows 上会整段丢掉 ∂/ψ；Segoe UI Symbol 有完整数学字形。
@@ -1137,6 +1159,10 @@ class MainWindow(LabWindow):
             self.statusBar().addPermanentWidget(self.backend_label)
         self.statusBar().addPermanentWidget(self.readout_label)
         self.statusBar().addPermanentWidget(self.fps_label)
+        self.statusBar().setStyleSheet(
+            "QStatusBar { background-color: #ffffff; border-top: 1px solid #e4e4e4; }"
+            "QStatusBar QLabel { background: transparent; }"
+        )
         self.statusBar().showMessage(TIPS[self.mode])
 
     def eventFilter(self, obj, event):
@@ -1265,8 +1291,8 @@ class MainWindow(LabWindow):
         )
         self.shared_scale_check.toggled.connect(self.on_shared_scale)
         coupled_layout.addWidget(self.shared_scale_check)
-        self.share_bar = ShareBar()
-        coupled_layout.addWidget(self.share_bar)
+        self.eta_plot = EtaPlot()
+        coupled_layout.addWidget(self.eta_plot)
         self.coupled_box.setVisible(False)
         column.addWidget(self.coupled_box)
 
@@ -1812,7 +1838,8 @@ class MainWindow(LabWindow):
                     w1 = self._beam_width(np.abs(a1) ** 2)
                     w2 = self._beam_width(np.abs(a2) ** 2)
                     z = sim.z
-                self.share_bar.set_eta(eta)
+                self.eta_plot.set_data(self.canvas.z_history,
+                                       self.canvas.eta_history)
                 eta_pct = eta * 100.0
                 if eta_pct < 0.01:
                     eta_text = "%.4f" % eta_pct
