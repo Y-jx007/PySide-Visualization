@@ -215,17 +215,10 @@ def propagate_fwm(delta_k, length=2.0, samples=200, kappa=1.0, pump=0.6,
     return a3, a4, np.array(history)
 
 class PulseSHG:
-    """SHG of a pulse: dispersion plus group-velocity walk-off.
+    """SHG of a pulse: dispersion, group-velocity walk-off and pump depletion.
 
-    A1_t = ... in the lab frame is tedious, so the pump frame is used and the
-    harmonic walks away from it:
-
-        dA1/dz = -i (b1/2) w^2 A1 + i kappa A2 A1* e^{-i dk z}
-        dA2/dz = -i (b2/2) w^2 A2 + i (kappa/2) A1^2 e^{+i dk z}
-                 + i delta w A2              (walk-off)
-
-    delta = 1/v_g(2w) - 1/v_g(w) separates the two pulses in time, which is
-    what limits the bandwidth of a real frequency-doubling crystal.
+    The nonlinear coupling is integrated with RK4 at the stage times; the
+    linear dispersion/walk-off is a symmetric half step before and after.
     """
 
     def __init__(self, points=256, window=8.0, length=1.0, steps=120,
@@ -255,24 +248,36 @@ class PulseSHG:
     def _dispersion(self, beta):
         return np.exp(-0.5j * beta * self.omega ** 2 * self.dz)
 
+    def _linear_half(self, half):
+        lin1 = np.exp(-0.5j * self.beta1 * self.omega ** 2 * half)
+        lin2 = (np.exp(-0.5j * self.beta2 * self.omega ** 2 * half)
+                * np.exp(1j * self.walk * self.omega * half))
+        self.a1 = np.fft.ifft(np.fft.fft(self.a1) * lin1)
+        self.a2 = np.fft.ifft(np.fft.fft(self.a2) * lin2)
+
+    def _src(self, a1, a2, z):
+        phase = np.exp(-1j * self.delta_k * z)
+        src1 = 1j * self.kappa * a2 * np.conj(a1) * np.conj(phase)
+        src2 = 0.5j * self.kappa * a1 * a1 * phase
+        return src1, src2
+
     def step(self, count=1):
-        lin1 = self._dispersion(self.beta1)
-        lin2 = self._dispersion(self.beta2) * np.exp(1j * self.walk * self.omega * self.dz)
+        h = self.dz
         for _ in range(int(count)):
-            phase = np.exp(-1j * self.delta_k * (self.z + 0.5 * self.dz))
-            src1 = 1j * self.kappa * self.a2 * np.conj(self.a1) * np.conj(phase)
-            src2 = 0.5j * self.kappa * self.a1 * self.a1 * phase
-            half = 0.5 * self.dz
-            self.a1 = self.a1 + half * src1
-            self.a2 = self.a2 + half * src2
-            self.a1 = np.fft.ifft(np.fft.fft(self.a1) * lin1)
-            self.a2 = np.fft.ifft(np.fft.fft(self.a2) * lin2)
-            phase = np.exp(-1j * self.delta_k * (self.z + self.dz))
-            src1 = 1j * self.kappa * self.a2 * np.conj(self.a1) * np.conj(phase)
-            src2 = 0.5j * self.kappa * self.a1 * self.a1 * phase
-            self.a1 = self.a1 + half * src1
-            self.a2 = self.a2 + half * src2
-            self.z += self.dz
+            self._linear_half(0.5 * h)
+            a1, a2 = self.a1, self.a2
+            k1 = self._src(a1, a2, self.z)
+            k2 = self._src(a1 + 0.5 * h * k1[0], a2 + 0.5 * h * k1[1],
+                           self.z + 0.5 * h)
+            k3 = self._src(a1 + 0.5 * h * k2[0], a2 + 0.5 * h * k2[1],
+                           self.z + 0.5 * h)
+            k4 = self._src(a1 + h * k3[0], a2 + h * k3[1], self.z + h)
+            self.a1 = a1 + (h / 6.0) * (k1[0] + 2.0 * k2[0]
+                                        + 2.0 * k3[0] + k4[0])
+            self.a2 = a2 + (h / 6.0) * (k1[1] + 2.0 * k2[1]
+                                        + 2.0 * k3[1] + k4[1])
+            self._linear_half(0.5 * h)
+            self.z += h
             self.history.append(np.abs(self.a2) ** 2)
         return self.a2
 

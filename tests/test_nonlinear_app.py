@@ -136,6 +136,13 @@ class TestNonlinearWindow(unittest.TestCase):
         self.window.space_process_combo.setCurrentText("单场")
         self.assertFalse(self.window.lattice_box.isHidden())
 
+    def test_self_steepening_reaches_the_temporal_solver(self):
+        self.switch("时间孤子")
+        self.assertEqual(self.window.canvas.time.self_steepening, 0.0)
+        self.window.self_steepening_slider.setValue(20)
+        self.assertAlmostEqual(self.window.canvas.time.self_steepening, 0.02,
+                               places=9)
+
     def test_time_mode_steps_and_updates_the_spectrum(self):
         self.switch("时间孤子")
         steps = self.window.time_steps_slider.value()
@@ -427,6 +434,15 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertEqual(self.window.canvas.space_view, "泵浦")
         self.assertEqual(self.window.coupled_box.title(), "四波混频")
         self.assertTrue(self.window.sfg_amp2_slider.isHidden())
+
+    def test_fwm_gamma_sliders_reach_the_coupling(self):
+        self.window.space_process_combo.setCurrentText("四波混频")
+        coupling = self.window.canvas.fwm_coupled.couplings[0]
+        self.assertAlmostEqual(coupling.gamma_p, 1.0, places=9)
+        self.window.fwm_gamma_p_slider.setValue(150)
+        self.assertAlmostEqual(coupling.gamma_p, 1.5, places=9)
+        self.window.fwm_gamma_i_slider.setValue(50)
+        self.assertAlmostEqual(coupling.gamma_i, 0.5, places=9)
 
     def test_phase_view_shows_the_colour_legend(self):
         self.window.space_process_combo.setCurrentText("双场倍频")

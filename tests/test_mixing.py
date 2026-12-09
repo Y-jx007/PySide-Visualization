@@ -110,6 +110,16 @@ class TestPulseSHG(unittest.TestCase):
         walked, _ = self.run_case(0.8)
         self.assertLess(walked, matched)
 
+    def test_manley_rowe_energy_is_conserved(self):
+        pulse = PulseSHG(points=128, length=1.0, steps=100,
+                         kappa=1.0, walk=0.2)
+        before = (float(np.sum(np.abs(pulse.a1) ** 2))
+                  + 2.0 * float(np.sum(np.abs(pulse.a2) ** 2)))
+        pulse.step(100)
+        after = (float(np.sum(np.abs(pulse.a1) ** 2))
+                 + 2.0 * float(np.sum(np.abs(pulse.a2) ** 2)))
+        self.assertLess(abs(after - before) / before, 1e-9)
+
     def test_efficiency_is_an_energy_fraction(self):
         """L=3 + depleted pump used to print 265% because of the old ratio."""
         pulse = PulseSHG(points=256, length=3.0, steps=120, kappa=1.0)

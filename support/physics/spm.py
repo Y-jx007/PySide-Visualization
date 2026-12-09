@@ -13,6 +13,12 @@ broadens through self-phase modulation as N grows.
 Spatial and temporal NLSE are the same equation with the transverse coordinate
 replaced by (retarded) time, so this module reuses the palette and split-step
 ideas of nls.py.
+
+The optional Raman term uses the delayed response
+R(t) = (1-f_R) delta(t) + f_R h_R(t), with h_R the standard damped-sine
+response (tau1, tau2).  Self-steepening adds the conservative term
+-i gamma s d_t(|A|^2 A).  With either enabled the nonlinear step is RK4;
+without them the original fast split-step is used unchanged.
 """
 from __future__ import annotations
 
@@ -25,15 +31,20 @@ class TemporalNLSE:
     """One transverse dimension is time; the marching direction is distance z."""
 
     def __init__(self, points=512, window=16.0, beta2=1.0, gamma=1.0,
-                 dz=0.02, rows=512, raman=0.0, backend="numpy"):
+                 dz=0.02, rows=512, raman=0.0, self_steepening=0.0,
+                 tau1=0.0122, tau2=0.032, backend="numpy"):
         self.n = int(points)
         self.window = float(window)
         self.dt = self.window / self.n
         self.beta2 = float(beta2)
         self.gamma = float(gamma)
         self.dz = float(dz)
-        # 拉曼响应：i tau_R A d|A|^2/dt，把频谱整体往红端推（孤子自频移）
+        # 拉曼延迟响应所占比例 f_R；0 关闭。
         self.raman = float(raman)
+        self.self_steepening = float(self_steepening)
+        self.tau1 = float(tau1)
+        self.tau2 = float(tau2)
+        self._raman_H = None
         self.rows = int(rows)
         self.t = (np.arange(self.n) - self.n // 2) * self.dt
         omega = 2.0 * np.pi * np.fft.fftfreq(self.n, d=self.dt)
@@ -141,27 +152,69 @@ class TemporalNLSE:
 
     # ---------- 推进 ----------
     def step(self, count=1):
-        if self.backend == "torch" and self.torch_ready and not self.raman:
+        if (self.backend == "torch" and self.torch_ready
+                and not self.raman and not self.self_steepening):
             return self._step_torch(count)
         return self._step_numpy(count)
 
+    def _raman_kernel(self):
+        if self._raman_H is None:
+            tau = np.arange(self.n) * self.dt
+            h = ((self.tau1 ** 2 + self.tau2 ** 2)
+                 / (self.tau1 * self.tau2 ** 2)
+                 * np.exp(-tau / self.tau2) * np.sin(tau / self.tau1))
+            h[0] = 0.0
+            h *= self.dt
+            h /= max(float(np.sum(h)), 1e-30)
+            self._raman_H = np.fft.fft(h)
+        return self._raman_H
+
+    def _nonlinear_derivative(self, field):
+        intensity = np.abs(field) ** 2
+        if self.raman:
+            delayed = np.fft.ifft(
+                np.fft.fft(intensity) * self._raman_kernel()).real
+            response = (1.0 - self.raman) * intensity + self.raman * delayed
+        else:
+            response = intensity
+        derivative = -1j * self.gamma * response * field
+        if self.self_steepening:
+            steep = np.fft.ifft(
+                (1j * self.omega) * np.fft.fft(intensity * field))
+            derivative = derivative - self.gamma * self.self_steepening * steep
+        return derivative
+
     def _step_numpy(self, count=1):
+        if self.raman or self.self_steepening:
+            return self._step_numpy_rk4(count)
         field = self.field
         half = 0.5 * self.gamma * self.dz
         for _ in range(int(count)):
             intensity = np.abs(field) ** 2
             theta = half * intensity
             field = field * (np.cos(theta) + 1j * np.sin(theta))
-            if self.raman:
-                # 拉曼项的系数是纯虚的，A_z = i tau_R A dI/dt 必须保持 |A|^2；
-                # 原来的 field += i... 每步把模长乘上 1 + O(dz^2)，z=5 能多出 17% 能量。
-                ramp = np.gradient(intensity, self.dt)
-                field = field * np.exp(1j * self.raman * self.dz * ramp)
             field = np.fft.ifft(np.fft.fft(field) * self._dispersion)
             intensity = np.abs(field) ** 2
             theta = half * intensity
             field = field * (np.cos(theta) + 1j * np.sin(theta))
             self._push(intensity)
+        self.field = field
+        self.steps += int(count)
+        return field
+
+    def _step_numpy_rk4(self, count=1):
+        field = self.field
+        half_lin = np.exp(-0.5j * self.beta2 * self.omega ** 2 * self.dz)
+        h = self.dz
+        for _ in range(int(count)):
+            field = np.fft.ifft(np.fft.fft(field) * half_lin)
+            k1 = self._nonlinear_derivative(field)
+            k2 = self._nonlinear_derivative(field + 0.5 * h * k1)
+            k3 = self._nonlinear_derivative(field + 0.5 * h * k2)
+            k4 = self._nonlinear_derivative(field + h * k3)
+            field = field + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+            field = np.fft.ifft(np.fft.fft(field) * half_lin)
+            self._push(np.abs(field) ** 2)
         self.field = field
         self.steps += int(count)
         return field

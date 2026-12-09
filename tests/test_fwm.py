@@ -70,6 +70,19 @@ class TestFWMAnalytic(unittest.TestCase):
         self.assertLess(abs(sim.total((0.0, 1.0, -1.0)) - q_si) / abs(q_si),
                         1e-9)
 
+    def test_gamma_dispersion_keeps_manley_rowe(self):
+        sim = fwm_system(n=64, extent=16.0, kappa=1.0, detune=2.0, dz=0.005,
+                         width=2.0, gaussian=True,
+                         amplitude_pump=0.9, amplitude_signal=0.05,
+                         gamma_p=0.5, gamma_s=1.0, gamma_i=1.5)
+        q_p2s = sim.total((1.0, 2.0, 0.0))
+        q_si = sim.total((0.0, 1.0, -1.0))
+        sim.step(100)
+        self.assertLess(abs(sim.total((1.0, 2.0, 0.0)) - q_p2s) / q_p2s,
+                        1e-9)
+        self.assertLess(abs(sim.total((0.0, 1.0, -1.0)) - q_si) / abs(q_si),
+                        1e-9)
+
     def test_rk4_error_falls_with_dz(self):
         def run(dz):
             sim = fwm_system(n=8, extent=8.0, kappa=1.0, detune=0.0, dz=dz,

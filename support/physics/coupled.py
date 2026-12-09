@@ -205,7 +205,7 @@ class FWMCoupling(Coupling):
     """
 
     def __init__(self, ip=0, isig=1, iidler=2, kappa=1.0, detune=0.0,
-                 gamma=0.0):
+                 gamma=0.0, gamma_p=None, gamma_s=None, gamma_i=None):
         self.ip = int(ip)
         self.isig = int(isig)
         self.iidler = int(iidler)
@@ -213,6 +213,9 @@ class FWMCoupling(Coupling):
         self.kappa = float(kappa)
         self.detune = float(detune)
         self.gamma = float(gamma)
+        self.gamma_p = float(gamma if gamma_p is None else gamma_p)
+        self.gamma_s = float(gamma if gamma_s is None else gamma_s)
+        self.gamma_i = float(gamma if gamma_i is None else gamma_i)
 
     def accumulate(self, arrays, z, out, ops):
         ap = arrays[self.ip]
@@ -223,11 +226,14 @@ class FWMCoupling(Coupling):
         ip = ap * ops.conj(ap)
         isig = a_s * ops.conj(a_s)
         iid = a_i * ops.conj(a_i)
-        if self.gamma:
-            out[self.ip] += 1j * self.gamma * (ip + 2.0 * isig + 2.0 * iid) * ap
-            out[self.isig] += 1j * self.gamma * (
+        if self.gamma_p:
+            out[self.ip] += 1j * self.gamma_p * (
+                ip + 2.0 * isig + 2.0 * iid) * ap
+        if self.gamma_s:
+            out[self.isig] += 1j * self.gamma_s * (
                 2.0 * ip + isig + 2.0 * iid) * a_s
-            out[self.iidler] += 1j * self.gamma * (
+        if self.gamma_i:
+            out[self.iidler] += 1j * self.gamma_i * (
                 2.0 * ip + 2.0 * isig + iid) * a_i
         out[self.ip] += 2j * self.kappa * ops.conj(ap) * a_s * a_i * inverse
         out[self.isig] += 1j * self.kappa * ap * ap * ops.conj(a_i) * phase
@@ -283,8 +289,9 @@ class CoupledNLSE:
                 raise ValueError("kappa must be finite")
             if not math.isfinite(float(getattr(c, "detune", 0.0))):
                 raise ValueError("detune must be finite")
-            if not math.isfinite(float(getattr(c, "gamma", 0.0))):
-                raise ValueError("gamma must be finite")
+            for name in ("gamma", "gamma_p", "gamma_s", "gamma_i"):
+                if not math.isfinite(float(getattr(c, name, 0.0))):
+                    raise ValueError("%s must be finite" % name)
         if not math.isfinite(self.dz) or self.dz <= 0.0:
             raise ValueError("dz must be finite and > 0")
 
@@ -474,7 +481,8 @@ def dfg_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
 def fwm_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
                coef1=0.5, coef2=0.5, coef3=0.5,
                amplitude_pump=1.0, amplitude_signal=0.05,
-               width=1.6, gaussian=False, gamma=0.0):
+               width=1.6, gaussian=False, gamma=0.0,
+               gamma_p=None, gamma_s=None, gamma_i=None):
     """Degenerate FWM: pump + signal inputs, idler initially empty.
 
     gamma > 0 enables SPM (1x) and XPM (2x) with the same magnitude as kappa
@@ -496,6 +504,7 @@ def fwm_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
         [Field(psi_p, k2, coef1, "pump"),
          Field(psi_s, k2, coef2, "signal"),
          Field(np.zeros_like(psi_p), k2, coef3, "idler")],
-        [FWMCoupling(0, 1, 2, kappa=kappa, detune=detune, gamma=gamma)],
+        [FWMCoupling(0, 1, 2, kappa=kappa, detune=detune, gamma=gamma,
+                     gamma_p=gamma_p, gamma_s=gamma_s, gamma_i=gamma_i)],
         dz=dz,
     )

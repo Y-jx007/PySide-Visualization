@@ -106,7 +106,7 @@ SPACE_FWM_HTML = (
     '<div style="font-size:12px; color:#1b1b1b;">∂Aₛ/∂z = iDₛ∇²Aₛ + iκAₚ²Aᵢ*&thinsp;e<sup>−iΔkz</sup></div>'
     '<div style="font-size:12px; color:#1b1b1b;">∂Aᵢ/∂z = iDᵢ∇²Aᵢ + iκAₚ²Aₛ*&thinsp;e<sup>−iΔkz</sup></div>'
     '<div style="font-size:10px; color:#4a4a4a; margin-top:4px;">'
-    "简并 FWM：2ωₚ=ωₛ+ωᵢ，Δk=kₛ+kᵢ−2kₚ；含 SPM/XPM，γ=κ。</div>"
+    "简并 FWM：2ωₚ=ωₛ+ωᵢ，Δk=kₛ+kᵢ−2kₚ；含 SPM/XPM，γₚ/γₛ/γᵢ 可调。</div>"
     '<div style="font-size:10px; color:#4a4a4a; margin-top:2px;">'
     "η = Pᵢ/Pₚ(0)；守恒：Pₚ+2Pₛ、Pₛ−Pᵢ。</div>"
 )
@@ -932,7 +932,8 @@ class OpticsCanvas(ArrayCanvas):
             return None
         return self._dfg_metrics
 
-    def reset_fwm(self, amplitude_pump, amplitude_signal, kappa, detune):
+    def reset_fwm(self, amplitude_pump, amplitude_signal, kappa, detune,
+                  gamma_p=None, gamma_s=None, gamma_i=None):
         """Degenerate FWM: pump/signal Gaussian inputs, empty idler."""
         X, Y = self.space.X, self.space.Y
         psi_p = (float(amplitude_pump)
@@ -948,7 +949,8 @@ class OpticsCanvas(ArrayCanvas):
                  Field(psi_s, k2, 0.5, "signal"),
                  Field(np.zeros_like(psi_p), k2, 0.5, "idler")],
                 [FWMCoupling(0, 1, 2, kappa=kappa, detune=detune,
-                             gamma=kappa)],
+                             gamma=kappa, gamma_p=gamma_p,
+                             gamma_s=gamma_s, gamma_i=gamma_i)],
                 dz=0.01,
             )
             if self.torch_ok:
@@ -966,6 +968,12 @@ class OpticsCanvas(ArrayCanvas):
             sim.fields[2].psi = sim.ops.zeros_like(sim.fields[0].psi)
             sim.z = 0.0
             sim.steps = 0
+            sim.couplings[0].gamma_p = float(
+                kappa if gamma_p is None else gamma_p)
+            sim.couplings[0].gamma_s = float(
+                kappa if gamma_s is None else gamma_s)
+            sim.couplings[0].gamma_i = float(
+                kappa if gamma_i is None else gamma_i)
         self.fwm_p0 = float(self.fwm_coupled.power(0))
         self.fwm_q_p2s0 = self.fwm_coupled.total((1.0, 2.0, 0.0))
         self.fwm_q_si0 = self.fwm_coupled.total((0.0, 1.0, -1.0))
@@ -974,11 +982,18 @@ class OpticsCanvas(ArrayCanvas):
         self.z_history = []
         self.eta_history = []
 
-    def set_fwm_params(self, kappa, detune):
+    def set_fwm_params(self, kappa, detune, gamma_p=None, gamma_s=None,
+                       gamma_i=None):
         if self.fwm_coupled is not None:
             self.fwm_coupled.couplings[0].kappa = float(kappa)
             self.fwm_coupled.couplings[0].detune = float(detune)
             self.fwm_coupled.couplings[0].gamma = float(kappa)
+            self.fwm_coupled.couplings[0].gamma_p = float(
+                kappa if gamma_p is None else gamma_p)
+            self.fwm_coupled.couplings[0].gamma_s = float(
+                kappa if gamma_s is None else gamma_s)
+            self.fwm_coupled.couplings[0].gamma_i = float(
+                kappa if gamma_i is None else gamma_i)
 
     def fwm_arrays(self):
         if self._fwm_fields is None and self.fwm_coupled is not None:
@@ -1844,6 +1859,17 @@ class MainWindow(LabWindow):
             "D₁ = 0.50   D₂ = 0.50   D₃ = 0.25")
         self.sfg_diffraction_note.setVisible(False)
         coupled_layout.addWidget(self.sfg_diffraction_note)
+        self.fwm_gamma_p_slider = LabeledSlider(
+            "γₚ/κ", 20, 200, 100, formatter=lambda v: "%.2f" % (v / 100.0))
+        self.fwm_gamma_s_slider = LabeledSlider(
+            "γₛ/κ", 20, 200, 100, formatter=lambda v: "%.2f" % (v / 100.0))
+        self.fwm_gamma_i_slider = LabeledSlider(
+            "γᵢ/κ", 20, 200, 100, formatter=lambda v: "%.2f" % (v / 100.0))
+        for slider in (self.fwm_gamma_p_slider, self.fwm_gamma_s_slider,
+                       self.fwm_gamma_i_slider):
+            slider.valueChanged.connect(self.on_fwm_gammas)
+            slider.setVisible(False)
+            coupled_layout.addWidget(slider)
         self.delta_k_slider = LabeledSlider(
             "相位失配 Δk", -200, 200, 0, formatter=lambda v: "%+.1f" % (v / 10.0)
         )
@@ -1936,12 +1962,19 @@ class MainWindow(LabWindow):
         self.time_steps_slider = LabeledSlider("每帧步数", 1, 8, 2)
         run_layout.addWidget(self.time_steps_slider)
         self.raman_slider = LabeledSlider(
-            "拉曼 τ_R", 0, 50, 0, formatter=lambda v: "%.3f" % (v / 1000.0))
+            "拉曼 f_R", 0, 300, 0, formatter=lambda v: "%.3f" % (v / 1000.0))
         self.raman_slider.setToolTip(
-            "拉曼自频移：脉冲前后沿不对称，能量被搬到红端；0 为关闭。"
+            "拉曼延迟响应所占比例 f_R；脉冲前沿把能量交给后沿，频谱红移。"
         )
         self.raman_slider.valueChanged.connect(self.on_raman)
         run_layout.addWidget(self.raman_slider)
+        self.self_steepening_slider = LabeledSlider(
+            "自陡峭 s", 0, 50, 0, formatter=lambda v: "%.3f" % (v / 1000.0))
+        self.self_steepening_slider.setToolTip(
+            "自陡峭项 −γs ∂ₜ(|A|²A)，让脉冲前后沿产生不同的非线性相移。"
+        )
+        self.self_steepening_slider.valueChanged.connect(self.on_self_steepening)
+        run_layout.addWidget(self.self_steepening_slider)
         column.addWidget(run_box)
 
         spectrum_box = QGroupBox("当前频谱")
@@ -2181,7 +2214,8 @@ class MainWindow(LabWindow):
             self.view_combo.setToolTip(
                 "简并四波混频：2ωₚ=ωₛ+ωᵢ，泵浦/信号高斯输入，闲频从零开始；"
                 "总强度 = Iₚ+Iₛ+Iᵢ；强度色标按总强度；ηᵢ = Pᵢ/Pₚ(0)。"
-                "闲频从零开始，由 MR 新增信号光子数等于 Pᵢ；含 SPM/XPM（γ=κ）。"
+                "闲频从零开始，由 MR 新增信号光子数等于 Pᵢ；含 SPM/XPM，"
+                "γₚ/γₛ/γᵢ 可调。"
             )
         elif is_dfg:
             self.view_combo.setToolTip(
@@ -2227,6 +2261,9 @@ class MainWindow(LabWindow):
             self.coupled_box.setTitle("双场倍频")
         self.sfg_amp2_slider.setVisible(is_sfg)
         self.dfg_signal_slider.setVisible(is_dfg or is_fwm)
+        for slider in (self.fwm_gamma_p_slider, self.fwm_gamma_s_slider,
+                       self.fwm_gamma_i_slider):
+            slider.setVisible(is_fwm)
         self.sfg_diffraction_note.setVisible(is_sfg or is_dfg or is_fwm)
         self.eta_plot.set_title("ηᵢ 占比" if (is_dfg or is_fwm) else "η 占比")
         self.preset_combo.setVisible(not (is_sfg or is_dfg or is_fwm))
@@ -2254,7 +2291,8 @@ class MainWindow(LabWindow):
         """Δk/κ 实时写入耦合项，不重置场，也不打断传播。"""
         if (self.canvas.space_process.startswith("四波")
                 and self.canvas.fwm_coupled is not None):
-            self.canvas.set_fwm_params(self.coupling_kappa(), self.delta_k())
+            self.canvas.set_fwm_params(self.coupling_kappa(), self.delta_k(),
+                                       *self.fwm_gammas())
         elif (self.canvas.space_process.startswith("三场差频")
               and self.canvas.dfg_coupled is not None):
             self.canvas.set_dfg_params(self.coupling_kappa(), self.delta_k())
@@ -2269,6 +2307,21 @@ class MainWindow(LabWindow):
         if self.mode == "空间孤子":
             self.canvas.render_frame()
             self.update_readout()
+
+    def fwm_gammas(self):
+        kappa = self.coupling_kappa()
+        return (kappa * self.fwm_gamma_p_slider.value() / 100.0,
+                kappa * self.fwm_gamma_s_slider.value() / 100.0,
+                kappa * self.fwm_gamma_i_slider.value() / 100.0)
+
+    def on_fwm_gammas(self, _value=None):
+        if (self.canvas.space_process.startswith("四波")
+                and self.canvas.fwm_coupled is not None):
+            self.canvas.set_fwm_params(self.coupling_kappa(), self.delta_k(),
+                                       *self.fwm_gammas())
+            if self.mode == "空间孤子":
+                self.canvas.render_frame()
+                self.update_readout()
 
     def _update_phase_strip(self):
         visible = (self.mode == "空间孤子"
@@ -2334,6 +2387,7 @@ class MainWindow(LabWindow):
             self.canvas.reset_fwm(
                 self.amplitude(), self.dfg_signal_slider.value() / 100.0,
                 self.coupling_kappa(), self.delta_k(),
+                *self.fwm_gammas(),
             )
         elif name.endswith("差频"):
             self.canvas.reset_dfg(
@@ -2360,6 +2414,13 @@ class MainWindow(LabWindow):
         self.canvas.time.raman = value / 1000.0
         if self.mode == "时间孤子":
             self.canvas.render_frame()
+            self.update_readout()
+
+    def on_self_steepening(self, value):
+        self.canvas.time.self_steepening = value / 1000.0
+        if self.mode == "时间孤子":
+            self.canvas.render_frame()
+            self.update_readout()
 
     def reset_time(self):
         self.canvas.time.reset(self.order(), self.pulse_width())
