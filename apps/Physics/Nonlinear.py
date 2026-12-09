@@ -108,7 +108,7 @@ SPACE_FWM_HTML = (
     '<div style="font-size:12px; color:#1b1b1b;">∂Aᵢ/∂z = iDᵢ∇²Aᵢ + iκAₚ²Aₛ*&thinsp;e<sup>−iΔkz</sup></div>'
     '<div style="font-size:10px; color:#4a4a4a; margin-top:4px;">'
     "简并 FWM：2ωₚ=ωₛ+ωᵢ，Δk=kₛ+kᵢ−2kₚ；图示仅 FWM 项，"
-    "SPM/XPM 与饱和项见 support/physics/coupled.py。</div>"
+    "SPM/XPM 与饱和项从略。</div>"
     '<div style="font-size:10px; color:#4a4a4a; margin-top:2px;">'
     "η = Pᵢ/Pₚ(0)；守恒：Pₚ+2Pₛ、Pₛ−Pᵢ。</div>"
 )
@@ -159,10 +159,7 @@ DOUBLE_HTML = (
 )
 
 TIPS = {
-    "空间孤子": (
-        "左键可再种一束光；「空间过程」可切到双场倍频、三场和频/差频；"
-        "「光学晶格」给单场加周期势 V(x,y)。"
-    ),
+    "空间孤子": "左键可再加一束光。",
     "时间孤子": (
         "横轴是延迟时间 t = t_lab − z/v_g，竖轴是传播距离 z；"
         "下方小图是当前频谱，自相位调制让它对称展宽——超连续谱的起点。"
@@ -1896,7 +1893,7 @@ class MainWindow(LabWindow):
         self.fwm_saturation_slider = LabeledSlider(
             "饱和 Iₛ (0=纯χ³)", 0, 200, 0,
             formatter=lambda v: "%.1f" % (v / 10.0))
-        self.fwm_saturation_slider.valueChanged.connect(self.on_fwm_saturation)
+        self.fwm_saturation_slider.valueChanged.connect(self.on_fwm_gammas)
         self.fwm_saturation_slider.setToolTip(
             "只饱和 SPM/XPM 相位项；FWM 耦合 κ 不变。0 = 纯 χ³。"
         )
@@ -2368,16 +2365,12 @@ class MainWindow(LabWindow):
     def on_fwm_gammas(self, _value=None):
         if (self.canvas.space_process.startswith("四波")
                 and self.canvas.fwm_coupled is not None):
-            sim = self.canvas.fwm_coupled
             self.canvas.set_fwm_params(self.coupling_kappa(), self.delta_k(),
                                        *self.fwm_gammas(),
                                        self.fwm_saturation())
             if self.mode == "空间孤子":
                 self.canvas.render_frame()
                 self.update_readout()
-
-    def on_fwm_saturation(self, _value=None):
-        self.on_fwm_gammas()
 
     def _update_phase_strip(self):
         visible = (self.mode == "空间孤子"
