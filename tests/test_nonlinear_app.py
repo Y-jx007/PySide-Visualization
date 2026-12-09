@@ -454,6 +454,7 @@ class TestNonlinearWindow(unittest.TestCase):
     def test_fwm_runaway_pauses_instead_of_freezing(self):
         self.window.space_process_combo.setCurrentText("四波混频")
         self.window.canvas.fwm_coupled.max_abs = 0.5
+        self.window.canvas.fwm_coupled.dz = 0.00025
         z = self.window.canvas.fwm_coupled.z
         self.window.tick()
         self.assertTrue(self.window.paused)

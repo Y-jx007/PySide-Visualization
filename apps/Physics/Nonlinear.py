@@ -2535,6 +2535,13 @@ class MainWindow(LabWindow):
                 try:
                     self.canvas.fwm_coupled.step(self.steps_slider.value())
                 except NumericalDivergence:
+                    sim = self.canvas.fwm_coupled
+                    if sim.dz > 0.00025:
+                        sim.dz = max(0.00025, sim.dz * 0.5)
+                        sim.diverged = False
+                        self.readout_label.setText(
+                            "四波混频 · 自动缩小步长到 %.4f" % sim.dz)
+                        return
                     self.paused = True
                     self.pause_button.setText("继续")
                     self.readout_label.setText(
