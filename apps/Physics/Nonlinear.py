@@ -433,7 +433,9 @@ class PhaseStrip(QWidget):
         super().__init__(parent)
         self.setFixedHeight(34)
         self.setToolTip(
-            "Schrödinger 的 Oklab 相位色带：相位 −π…+π，亮度按 1.5·|A|/max 调制。"
+            "Schrödinger 的 Oklab 色带（L=0.8, C=0.4）。"
+            "亮度 = 1.5·|A|/max（超过 255 截断）；"
+            "|A|/max < 0.5% 全遮罩，0.5–3.5% 线性渐显。"
         )
 
     def paintEvent(self, event):
@@ -457,7 +459,7 @@ class PhaseStrip(QWidget):
         painter.drawText(QRectF(rect.width() - 44, 16, 40, 14),
                          Qt.AlignRight, "+π")
         painter.drawText(QRectF(4, 16, rect.width() - 8, 14), Qt.AlignCenter,
-                         "相位 −π … +π · 亮度 ∝ |A|")
+                         "相位 −π … +π · 亮度 ∝ |A|，低振幅渐隐")
         painter.end()
 
 
@@ -740,6 +742,7 @@ class OpticsCanvas(ArrayCanvas):
         rgb = self._phase_lut_torch[index]
         mag = torch.sqrt(torch.clamp(intensity, min=0.0))
         mag = mag / torch.clamp(mag.max(), min=1e-12)
+        # gate 作用在归一化振幅上：<0.5% 全遮，0.5–3.5% 渐显。
         gate = torch.clamp((mag - 0.005) / 0.030, 0.0, 1.0)
         scale = (mag * PHASE_GAIN * gate).unsqueeze(-1)
         return torch.clamp(rgb * scale, 0.0, 255.0).to(torch.uint8).cpu().numpy()
@@ -940,6 +943,7 @@ class MainWindow(LabWindow):
         self.mode = MODES[0]
         self.paused = False
         self._slider_drag = False
+        self._pending_reset = None
         self._frames = 0
         self._fps_clock = time.perf_counter()
         self.init_ui()
@@ -1035,6 +1039,12 @@ class MainWindow(LabWindow):
                 self._slider_drag = True
             elif event.type() == QEvent.MouseButtonRelease:
                 self._slider_drag = False
+                pending = self._pending_reset
+                self._pending_reset = None
+                if pending == "space":
+                    self.reset_space()
+                elif pending == "time":
+                    self.reset_time()
         return super().eventFilter(obj, event)
 
     def build_space_page(self):
@@ -1074,12 +1084,12 @@ class MainWindow(LabWindow):
         self.amp_slider = LabeledSlider(
             "振幅", 20, 120, 85, formatter=lambda v: "%.2f" % (v / 100.0)
         )
-        self.amp_slider.valueChanged.connect(lambda _: self.reset_space())
+        self.amp_slider.valueChanged.connect(self.on_initial_param_changed)
         init_layout.addWidget(self.amp_slider)
         self.noise_slider = LabeledSlider(
             "噪声", 0, 100, 40, formatter=lambda v: "%.3f" % (v / 1000.0)
         )
-        self.noise_slider.valueChanged.connect(lambda _: self.reset_space())
+        self.noise_slider.valueChanged.connect(self.on_initial_param_changed)
         init_layout.addWidget(self.noise_slider)
         column.addWidget(init_box)
 
@@ -1198,12 +1208,12 @@ class MainWindow(LabWindow):
         self.order_slider = LabeledSlider(
             "阶数 N", 40, 340, 200, formatter=lambda v: "%.1f" % (v / 100.0)
         )
-        self.order_slider.valueChanged.connect(lambda _: self.reset_time())
+        self.order_slider.valueChanged.connect(self.on_time_param_changed)
         pulse_layout.addWidget(self.order_slider)
         self.width_slider = LabeledSlider(
             "脉宽 T₀", 60, 200, 100, formatter=lambda v: "%.2f" % (v / 100.0)
         )
-        self.width_slider.valueChanged.connect(lambda _: self.reset_time())
+        self.width_slider.valueChanged.connect(self.on_time_param_changed)
         pulse_layout.addWidget(self.width_slider)
         column.addWidget(pulse_box)
 
@@ -1340,6 +1350,7 @@ class MainWindow(LabWindow):
         self.canvas.mode = name
         self._update_phase_strip()
         self._slider_drag = False
+        self._pending_reset = None
         self.paused = False
         self.pause_button.setText("暂停")
         self.pause_button.setEnabled(name != "调频")
@@ -1372,9 +1383,27 @@ class MainWindow(LabWindow):
         sim.saturable_loss = 0.08 if name == "饱和吸收" else 0.0
         self.reset_space()
 
+    def on_initial_param_changed(self, _value=None):
+        """Amplitude/noise are initial conditions: reset once, on release."""
+        if (self.amp_slider.slider.isSliderDown()
+                or self.noise_slider.slider.isSliderDown()):
+            self._pending_reset = "space"
+        else:
+            self.reset_space()
+
+    def on_time_param_changed(self, _value=None):
+        if (self.order_slider.slider.isSliderDown()
+                or self.width_slider.slider.isSliderDown()):
+            self._pending_reset = "time"
+        else:
+            self.reset_time()
+
     def on_model_kappa(self, value):
+        # 非线性系数是演化参数：直接改，不重置场。
         self.canvas.space.kappa = value / 1000.0
-        self.reset_space()
+        if self.mode == "空间自聚焦":
+            self.canvas.render_frame()
+            self.update_readout()
 
     def on_lattice(self, _value=None):
         enabled = self.lattice_check.isChecked()
@@ -1400,6 +1429,7 @@ class MainWindow(LabWindow):
     def on_space_process(self, name):
         """单场 Kerr 与双场倍频共用这张画布，只切换面板与视图。"""
         self._slider_drag = False
+        self._pending_reset = None
         coupled = name.startswith("双场")
         self.canvas.space_process = name
         self.space_label.setText(SPACE_SHG_HTML if coupled else SPACE_HTML)
@@ -1590,6 +1620,7 @@ class MainWindow(LabWindow):
     def reset(self):
         self.paused = False
         self._slider_drag = False
+        self._pending_reset = None
         self.pause_button.setText("暂停")
         if self.mode == "空间自聚焦":
             self.reset_space()

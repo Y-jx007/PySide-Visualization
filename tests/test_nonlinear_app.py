@@ -295,6 +295,28 @@ class TestNonlinearWindow(unittest.TestCase):
         self.window.tick()
         self.assertGreater(self.window.canvas.space.steps, steps)
 
+    def test_amplitude_drag_resets_once_on_release(self):
+        self.window.tick()
+        steps = self.window.canvas.space.steps
+        slider = self.window.amp_slider.slider
+        slider.setSliderDown(True)
+        self.window.amp_slider.setValue(100)
+        self.assertEqual(self.window.canvas.space.steps, steps)
+        self.assertEqual(self.window._pending_reset, "space")
+        release = QMouseEvent(QEvent.MouseButtonRelease, QPointF(5, 5),
+                              Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+        QApplication.sendEvent(slider, release)
+        slider.setSliderDown(False)
+        self.assertEqual(self.window.canvas.space.steps, 0)
+
+    def test_model_kappa_is_applied_without_resetting(self):
+        self.window.model_combo.setCurrentText("立方-五次")
+        self.window.tick()
+        steps = self.window.canvas.space.steps
+        self.window.model_kappa_slider.setValue(50)
+        self.assertAlmostEqual(self.window.canvas.space.kappa, 0.05, places=9)
+        self.assertEqual(self.window.canvas.space.steps, steps)
+
 
 if __name__ == "__main__":
     unittest.main()
