@@ -10,7 +10,6 @@ third is quadratic and only exists where the crystal lacks inversion symmetry.
 The mode selector swaps the model, the panel and the canvas; the solvers live in
 support/physics/nls.py, spm.py and shg.py.
 """
-import math
 import time
 
 import numpy as np
@@ -501,29 +500,21 @@ class EtaPlot(QWidget):
         self.zs = []
         self.etas = []
         self.title = "η 占比"
+        self.ymax = 1.0
         self.setToolTip("倍频/闲频能流份额 η 随 z 的演化。")
 
     def set_title(self, title):
         self.title = title
         self.update()
 
+    def set_ymax(self, value):
+        self.ymax = float(value)
+        self.update()
+
     def set_data(self, zs, etas):
         self.zs = list(zs)
         self.etas = list(etas)
         self.update()
-
-    @staticmethod
-    def _nice_upper(value):
-        """Round an axis limit up to 1/2/5×10^n, so it rarely changes."""
-        if value <= 0.0:
-            return 1.0
-        exponent = math.floor(math.log10(value))
-        base = 10.0 ** exponent
-        fraction = value / base
-        for step in (1.0, 2.0, 5.0, 10.0):
-            if fraction <= step + 1e-12:
-                return step * base
-        return 10.0 * base
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -543,8 +534,8 @@ class EtaPlot(QWidget):
             painter.drawText(rect, Qt.AlignCenter, "η(z)  等待传播")
             painter.end()
             return
-        z_max = self._nice_upper(max(self.zs[-1], 1e-9))
-        eta_max = self._nice_upper(max(0.02, min(1.0, max(self.etas) * 1.1)))
+        z_max = max(0.5, self.zs[-1])
+        eta_max = self.ymax
 
         def sx(z):
             return plot.left() + plot.width() * min(max(z / z_max, 0.0), 1.0)
@@ -2318,6 +2309,7 @@ class MainWindow(LabWindow):
             self._steps_before_fwm = None
         self.sfg_diffraction_note.setVisible(is_sfg or is_dfg or is_fwm)
         self.eta_plot.set_title("ηᵢ 占比" if (is_dfg or is_fwm) else "η 占比")
+        self.eta_plot.set_ymax(0.5 if is_fwm else 1.0)
         self.preset_combo.setVisible(not (is_sfg or is_dfg or is_fwm))
         self.noise_slider.setVisible(not (is_sfg or is_dfg or is_fwm))
         self.lattice_box.setVisible(not coupled)
