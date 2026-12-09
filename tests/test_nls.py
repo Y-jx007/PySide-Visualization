@@ -15,6 +15,36 @@ from support.physics.nls import (  # noqa: E402
 )
 
 
+def gradient_energy(sim):
+    n, dx = sim.n, sim.dx
+    k = 2.0 * np.pi * np.fft.fftfreq(n, d=dx)
+    kx, ky = np.meshgrid(k, k, indexing="xy")
+    psi = sim.psi
+    gx = np.fft.ifft2(1j * kx * np.fft.fft2(psi))
+    gy = np.fft.ifft2(1j * ky * np.fft.fft2(psi))
+    return 0.5 * float(np.sum(np.abs(gx) ** 2 + np.abs(gy) ** 2)) * dx * dx
+
+
+def hamiltonian(sim):
+    """H = ∫[½|∇ψ|² − U(I) + V I], U'(I) = F(I)."""
+    psi = sim.psi
+    intensity = np.abs(psi) ** 2
+    if sim.model == "纯 Kerr":
+        potential_energy = -0.5 * intensity ** 2
+    elif sim.model == "立方-五次":
+        potential_energy = (-0.5 * intensity ** 2
+                            + sim.kappa * intensity ** 3 / 3.0)
+    else:
+        s = sim.saturation
+        potential_energy = -s * intensity + s ** 2 * np.log1p(intensity / s)
+    external = 0.0
+    if sim.potential is not None:
+        external = float(np.sum(sim.potential * intensity))
+    return (gradient_energy(sim)
+            + float(np.sum(potential_energy)) * sim.dx * sim.dx
+            + external * sim.dx * sim.dx)
+
+
 class TestPresets(unittest.TestCase):
     def test_preset_names_are_stable(self):
         self.assertEqual(PRESETS, ("单束", "涡旋", "双束", "噪声海"))
@@ -119,6 +149,51 @@ class TestModels(unittest.TestCase):
             self.assertLess(abs(sim.power() - before) / before, 1e-9)
 
 
+class TestHamiltonian(unittest.TestCase):
+    def test_lossless_models_conserve_power_and_hamiltonian(self):
+        for model in ("纯 Kerr", "立方-五次", "饱和"):
+            sim = NLSE(size=64, model=model, kappa=0.005)
+            sim.reset("单束", 0.7, 0.0)
+            p0, h0 = sim.power(), hamiltonian(sim)
+            sim.step(200)
+            self.assertLess(abs(sim.power() - p0) / p0, 1e-9)
+            self.assertLess(abs(hamiltonian(sim) - h0) / abs(h0), 5e-3)
+
+    def test_static_lattice_enters_the_hamiltonian(self):
+        sim = NLSE(size=64, model="纯 Kerr")
+        sim.reset("单束", 0.7, 0.0)
+        sim.set_potential(
+            -0.4 * (np.cos(np.pi * sim.X / 4.0) ** 2
+                    + np.cos(np.pi * sim.Y / 4.0) ** 2)
+        )
+        h0 = hamiltonian(sim)
+        sim.step(150)
+        self.assertLess(abs(hamiltonian(sim) - h0) / abs(h0), 5e-3)
+
+    def test_hamiltonian_drift_falls_with_dt(self):
+        def drift(dt):
+            sim = NLSE(size=64, model="纯 Kerr", dt=dt)
+            sim.reset("单束", 0.7, 0.0)
+            h0 = hamiltonian(sim)
+            sim.step(int(round(4.0 / dt)))
+            return abs(hamiltonian(sim) - h0) / abs(h0)
+
+        drifts = [drift(dt) for dt in (0.04, 0.02, 0.01)]
+        self.assertGreater(drifts[0], drifts[1])
+        self.assertGreater(drifts[1], drifts[2])
+        self.assertLess(drifts[2], 2e-3)
+
+
+class TestDissipation(unittest.TestCase):
+    def test_two_photon_decay_matches_analytic(self):
+        sim = NLSE(size=32, dt=0.02)
+        sim.two_photon = 0.05
+        sim.psi = np.ones((32, 32), dtype=np.complex128)
+        sim.step(50)                       # T = 1.0
+        exact = 1.0 / (1.0 + 0.05 * 1.0)
+        self.assertLess(abs(sim.peak() - exact) / exact, 1e-4)
+
+
 class TestPotential(unittest.TestCase):
     def test_shape_is_validated(self):
         sim = NLSE(size=32)
@@ -133,6 +208,16 @@ class TestPotential(unittest.TestCase):
         expected = (1.0 - 0.5) * sim.dt
         np.testing.assert_allclose(np.angle(sim.psi[0, 0]), expected,
                                    atol=1e-9)
+
+    def test_zero_potential_equals_no_potential(self):
+        a = NLSE(size=48)
+        b = NLSE(size=48)
+        a.reset("单束", 0.8, 0.0)
+        b.reset("单束", 0.8, 0.0)
+        b.set_potential(np.zeros((48, 48)))
+        a.step(50)
+        b.step(50)
+        self.assertLess(float(np.max(np.abs(a.psi - b.psi))), 1e-12)
 
     def test_potential_keeps_power_and_torch_matches_numpy(self):
         try:

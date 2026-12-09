@@ -142,6 +142,86 @@ class TestMakerFringe(unittest.TestCase):
         self.assertGreater(self.efficiency(0.4 * np.pi), matched * 0.5)
 
 
+class TestAnalyticSHG(unittest.TestCase):
+    @staticmethod
+    def run_case(kappa, amplitude, length, dz=0.002):
+        sim = shg_system(n=8, extent=8.0, kappa=kappa, detune=0.0, dz=dz,
+                         coef1=0.0, coef2=0.0, amplitude1=amplitude)
+        sim.step(int(round(length / dz)))
+        return sim.to_numpy(0)[0, 0], sim.to_numpy(1)[0, 0]
+
+    def test_uniform_shg_matches_sech_tanh(self):
+        for kappa, amplitude, length in ((1.0, 0.7, 2.0),
+                                         (0.5, 1.2, 3.0),
+                                         (1.5, 0.4, 1.0)):
+            a1, a2 = self.run_case(kappa, amplitude, length)
+            s = kappa * amplitude * length / np.sqrt(2.0)
+            self.assertLess(abs(a1 - amplitude / np.cosh(s)), 1e-12)
+            self.assertLess(
+                abs(a2 - 1j * amplitude / np.sqrt(2.0) * np.tanh(s)), 1e-12)
+            eta = 2.0 * abs(a2) ** 2 / (abs(a1) ** 2 + 2.0 * abs(a2) ** 2)
+            self.assertLess(abs(eta - np.tanh(s) ** 2), 1e-12)
+
+    def test_error_falls_like_rk4(self):
+        errors = []
+        for dz in (0.02, 0.01, 0.005):
+            a1, a2 = self.run_case(1.0, 0.7, 2.0, dz=dz)
+            s = 0.7 * 2.0 / np.sqrt(2.0)
+            errors.append(max(abs(a1 - 0.7 / np.cosh(s)),
+                              abs(a2 - 0.7j / np.sqrt(2.0) * np.tanh(s))))
+        self.assertGreater(errors[0] / errors[1], 8.0)
+        self.assertGreater(errors[1] / errors[2], 8.0)
+
+
+def shg_hamiltonian(sim, extent=16.0):
+    """H = ∫[D1|∇A1|² + D2|∇B|² + dk|B|² − (κ/2)(A1²B* + c.c.)], B=A2 e^{-i dk z}."""
+    a1 = sim.fields[0].psi
+    a2 = sim.fields[1].psi
+    detune = sim.couplings[0].detune
+    kappa = sim.couplings[0].kappa
+    b = a2 * np.exp(-1j * detune * sim.z)
+    n = a1.shape[0]
+    dx = extent / n
+    k = 2.0 * np.pi * np.fft.fftfreq(n, d=dx)
+    kx, ky = np.meshgrid(k, k, indexing="xy")
+    g1x = np.fft.ifft2(1j * kx * np.fft.fft2(a1))
+    g1y = np.fft.ifft2(1j * ky * np.fft.fft2(a1))
+    g2x = np.fft.ifft2(1j * kx * np.fft.fft2(b))
+    g2y = np.fft.ifft2(1j * ky * np.fft.fft2(b))
+    term = (0.5 * (np.abs(g1x) ** 2 + np.abs(g1y) ** 2)
+            + 0.25 * (np.abs(g2x) ** 2 + np.abs(g2y) ** 2)
+            + detune * np.abs(b) ** 2
+            - 0.5 * kappa * (a1 * a1 * np.conj(b)
+                             + np.conj(a1) ** 2 * b))
+    return float(np.sum(term).real) * dx * dx
+
+
+class TestSHGHamiltonian(unittest.TestCase):
+    def test_manley_rowe_and_hamiltonian_are_conserved(self):
+        sim = shg_system(n=64, extent=16.0, kappa=1.0, detune=2.0, dz=0.005,
+                         width=2.0, gaussian=True)
+        q0 = sim.total((1.0, 2.0))
+        h0 = shg_hamiltonian(sim)
+        sim.step(100)
+        self.assertLess(abs(sim.total((1.0, 2.0)) - q0) / q0, 1e-9)
+        self.assertLess(abs(shg_hamiltonian(sim) - h0) / abs(h0), 1e-4)
+
+
+class TestLinearLimit(unittest.TestCase):
+    def test_zero_coupling_is_linear_diffraction(self):
+        x, k2 = grid(64, 16.0)
+        X, Y = np.meshgrid(x, x, indexing="xy")
+        initial = (np.exp(-(X ** 2 + Y ** 2) / (2.0 * 1.5 ** 2))
+                   * np.exp(1j * 0.5 * X)).astype(np.complex128)
+        f1 = Field(initial.copy(), k2, 0.5, "fundamental")
+        f2 = Field(np.zeros_like(initial), k2, 0.25, "second_harmonic")
+        sim = CoupledNLSE([f1, f2], [SHGCoupling(0, 1, kappa=0.0)], dz=0.01)
+        sim.step(100)                       # z = 1
+        exact = np.fft.ifft2(np.fft.fft2(initial) * np.exp(-1j * 0.5 * k2))
+        self.assertLess(float(np.max(np.abs(f1.psi - exact))), 1e-12)
+        self.assertEqual(float(np.max(np.abs(f2.psi))), 0.0)
+
+
 class TestValidation(unittest.TestCase):
     def base(self, n=8):
         x, k2 = grid(n, 8.0)
