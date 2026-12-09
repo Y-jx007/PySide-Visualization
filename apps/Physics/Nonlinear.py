@@ -33,12 +33,36 @@ from support.physics.quantum import photon_difference_variance, shot_noise_varia
 from support.physics.shg import SHGMap, beam_lut
 from support.physics.spm import TemporalNLSE
 
-MODES = ("空间自聚焦", "时间孤子", "调频")
-SPACE_PROCESSES = ("单场自聚焦", "双场倍频（x–y）")
+MODES = ("空间孤子", "时间孤子", "调频")
+SPACE_PROCESSES = ("单场", "双场倍频")
 SINGLE_VIEWS = ("场", "动量谱")
 COUPLED_VIEWS = ("基频", "倍频", "总强度", "相位 A₁", "相位 A₂")
 PHASE_LUT_SIZE = 720
 PHASE_GAIN = 1.5           # Oklab 相位色按 |A|/max 调制，和 Schrödinger 一致
+
+APP_QSS = """
+QMainWindow, QWidget { background-color: #ffffff; }
+QGroupBox { background-color: #ffffff; border: 1px solid #d9d9d9;
+            border-radius: 5px; margin-top: 10px; padding-top: 6px; }
+QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left;
+                   left: 10px; padding: 0 4px; color: #4a4a4a; }
+QPushButton { background-color: #ffffff; border: 1px solid #c9c9c9;
+              border-radius: 4px; padding: 3px 10px; }
+QPushButton:hover { background-color: #f4f4f4; }
+QPushButton:pressed { background-color: #e8e8e8; }
+QComboBox { background-color: #ffffff; border: 1px solid #c9c9c9;
+            border-radius: 4px; padding: 2px 8px; }
+QComboBox QAbstractItemView { background: #ffffff;
+                              selection-background-color: #e8eef2; }
+QScrollArea, QScrollArea > QWidget > QWidget { background: #ffffff;
+                                               border: none; }
+QTabWidget::pane { border: 1px solid #d9d9d9; background: #ffffff; }
+QTabBar::tab { background: #f4f4f4; border: 1px solid #d9d9d9;
+               padding: 3px 10px; }
+QTabBar::tab:selected { background: #ffffff; }
+QStatusBar { background: #ffffff; border-top: 1px solid #e4e4e4; }
+QToolTip { background: #ffffff; color: #333333; border: 1px solid #c9c9c9; }
+"""
 
 MIX_HTML = {
     "孪生光束": (
@@ -120,8 +144,8 @@ DOUBLE_HTML = (
 )
 
 TIPS = {
-    "空间自聚焦": (
-        "左键可再种一束光；「空间过程」可切到双场倍频（x–y）；"
+    "空间孤子": (
+        "左键可再种一束光；「空间过程」可切到双场倍频；"
         "「光学晶格」给单场加周期势 V(x,y)。"
     ),
     "时间孤子": (
@@ -649,8 +673,9 @@ class OpticsCanvas(ArrayCanvas):
         self.time = TemporalNLSE(backend="torch")
         self.torch_ok = self._prepare_torch()
         if not self.torch_ok:
-            # 没有 torch 时 640² 的 NumPy 步进不可接受（实测约 58 ms/步），退回 192²。
-            self.space = NLSE(size=192, backend="numpy")
+            # 384² 是晶格验证通过的工作分辨率；192² 对晶格有 ~40% 复振幅误差。
+            # NumPy 384² 约 20 ms/步，3 步/帧仍可交互。
+            self.space = NLSE(size=384, backend="numpy")
             self.time = TemporalNLSE(backend="numpy")
         self.doubling = SHGMap()
         self.sfg = SFGMap()
@@ -949,7 +974,7 @@ class OpticsCanvas(ArrayCanvas):
 
     def axis_labels(self):
         """画布上的轴标注：横轴名在右下，纵轴名在左上。"""
-        if self.mode == "空间自聚焦":
+        if self.mode == "空间孤子":
             return "x →", "y ↑"
         if self.mode == "时间孤子":
             return "t（延迟）→", "z ↑"
@@ -968,7 +993,7 @@ class OpticsCanvas(ArrayCanvas):
         font = painter.font()
         font.setPointSizeF(8.0)
         painter.setFont(font)
-        phase_view = (self.mode == "空间自聚焦"
+        phase_view = (self.mode == "空间孤子"
                       and self.space_process.startswith("双场")
                       and self.space_view.startswith("相位"))
         painter.setPen(QColor(215, 215, 215) if phase_view else QColor(120, 120, 120))
@@ -988,7 +1013,7 @@ class OpticsCanvas(ArrayCanvas):
         return (u - 0.5) * 2.0 * half, (v - 0.5) * 2.0 * half
 
     def mousePressEvent(self, event):
-        if self.mode == "空间自聚焦" and event.button() == Qt.LeftButton:
+        if self.mode == "空间孤子" and event.button() == Qt.LeftButton:
             point = self.world_point(event.position())
             if point is not None:
                 x, y = point
@@ -1008,8 +1033,8 @@ class MainWindow(LabWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("非线性光学 · 自聚焦 / 孤子 / 倍频")
-        self.setStyleSheet("QMainWindow { background-color: #ffffff; }")
+        self.setWindowTitle("非线性光学 · 空间孤子 / 时间孤子 / 倍频")
+        self.setStyleSheet(APP_QSS)
         self.canvas = OpticsCanvas(self)
         self.mode = MODES[0]
         self.paused = False
@@ -1044,6 +1069,7 @@ class MainWindow(LabWindow):
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(MODES)
         self.mode_combo.setFixedWidth(150)
+        self.mode_combo.setFixedHeight(28)
         self.mode_combo.currentTextChanged.connect(self.on_mode)
 
         self.stack = QStackedWidget()
@@ -1083,6 +1109,7 @@ class MainWindow(LabWindow):
         header.addSpacing(10)
         for button in self.header_buttons:
             button.setFixedWidth(74)
+            button.setFixedHeight(28)
             header.addWidget(button)
         header.addStretch(1)
         right.addLayout(header)
@@ -1099,6 +1126,15 @@ class MainWindow(LabWindow):
         self.readout_label = QLabel("")
         self.fps_label = QLabel("")
         self.fps_label.setStyleSheet("padding-left: 14px;")
+        self.backend_label = QLabel("")
+        if not self.canvas.torch_ok:
+            self.backend_label.setText("CPU 384²")
+            self.backend_label.setStyleSheet(
+                "color: #9a5b1f; padding-right: 10px;")
+            self.backend_label.setToolTip(
+                "没有 CUDA/torch：单场回退到 384² NumPy，帧率会明显低于 640² GPU。"
+            )
+            self.statusBar().addPermanentWidget(self.backend_label)
         self.statusBar().addPermanentWidget(self.readout_label)
         self.statusBar().addPermanentWidget(self.fps_label)
         self.statusBar().showMessage(TIPS[self.mode])
@@ -1126,6 +1162,7 @@ class MainWindow(LabWindow):
 
         self.space_process_combo = QComboBox()
         self.space_process_combo.addItems(SPACE_PROCESSES)
+        self.space_process_combo.setFixedHeight(28)
         self.space_process_combo.currentTextChanged.connect(self.on_space_process)
         self.space_process_combo.setToolTip(
             "单场：Kerr/饱和自聚焦；双场：基频与倍频的二维耦合传播（χ²）。"
@@ -1141,7 +1178,7 @@ class MainWindow(LabWindow):
         self.space_label = QLabel(SPACE_HTML)
         self.space_label.setTextFormat(Qt.RichText)
         self.space_label.setWordWrap(True)
-        self.space_label.setToolTip(TIPS["空间自聚焦"])
+        self.space_label.setToolTip(TIPS["空间孤子"])
         equation_layout.addWidget(self.space_label)
         column.addWidget(equation_box)
 
@@ -1445,12 +1482,12 @@ class MainWindow(LabWindow):
 
     def on_log(self, checked):
         self.canvas.log_view = bool(checked)
-        if self.mode == "空间自聚焦":
+        if self.mode == "空间孤子":
             self.canvas.render_frame()
 
     def on_view(self, name):
         self.canvas.space_view = name
-        if self.mode == "空间自聚焦":
+        if self.mode == "空间孤子":
             self.log_check.setEnabled(not name.startswith("相位"))
             self._update_phase_strip()
             self.canvas.render_frame()
@@ -1483,7 +1520,7 @@ class MainWindow(LabWindow):
     def on_model_kappa(self, value):
         # 非线性系数是演化参数：直接改，不重置场。
         self.canvas.space.kappa = value / 1000.0
-        if self.mode == "空间自聚焦":
+        if self.mode == "空间孤子":
             self.canvas.render_frame()
             self.update_readout()
 
@@ -1504,7 +1541,7 @@ class MainWindow(LabWindow):
                 -depth * (np.cos(np.pi * sim.X / period) ** 2
                           + np.cos(np.pi * sim.Y / period) ** 2)
             )
-        if render and self.mode == "空间自聚焦":
+        if render and self.mode == "空间孤子":
             self.canvas.render_frame()
             self.update_readout()
 
@@ -1515,7 +1552,7 @@ class MainWindow(LabWindow):
         coupled = name.startswith("双场")
         self.canvas.space_process = name
         self.space_label.setText(SPACE_SHG_HTML if coupled else SPACE_HTML)
-        self.space_label.setToolTip(TIPS["空间自聚焦"])
+        self.space_label.setToolTip(TIPS["空间孤子"])
         views = COUPLED_VIEWS if coupled else SINGLE_VIEWS
         self.view_combo.blockSignals(True)
         self.view_combo.clear()
@@ -1543,7 +1580,7 @@ class MainWindow(LabWindow):
             self.apply_lattice(render=False)
         self.log_check.setEnabled(True)
         self._update_phase_strip()
-        if self.mode == "空间自聚焦":
+        if self.mode == "空间孤子":
             self.reset_space()
 
     def begin_coupled_drag(self):
@@ -1558,17 +1595,17 @@ class MainWindow(LabWindow):
         if (self.canvas.space_process.startswith("双场")
                 and self.canvas.coupled is not None):
             self.canvas.set_coupled_params(self.coupling_kappa(), self.delta_k())
-            if self.mode == "空间自聚焦":
+            if self.mode == "空间孤子":
                 self.canvas.render_frame()
                 self.update_readout()
 
     def on_shared_scale(self, _checked):
-        if self.mode == "空间自聚焦":
+        if self.mode == "空间孤子":
             self.canvas.render_frame()
             self.update_readout()
 
     def _update_phase_strip(self):
-        visible = (self.mode == "空间自聚焦"
+        visible = (self.mode == "空间孤子"
                    and self.canvas.space_process.startswith("双场")
                    and self.canvas.space_view.startswith("相位"))
         self.phase_strip.setVisible(visible)
@@ -1631,7 +1668,7 @@ class MainWindow(LabWindow):
             )
         else:
             self.canvas.space.reset(self.preset(), self.amplitude(), self.noise())
-        if self.mode == "空间自聚焦":
+        if self.mode == "空间孤子":
             self.canvas.render_frame()
             self.update_readout()
 
@@ -1710,7 +1747,7 @@ class MainWindow(LabWindow):
         self._slider_drag = False
         self._pending_reset = None
         self.pause_button.setText("暂停")
-        if self.mode == "空间自聚焦":
+        if self.mode == "空间孤子":
             self.reset_space()
         elif self.mode == "时间孤子":
             self.reset_time()
@@ -1727,7 +1764,7 @@ class MainWindow(LabWindow):
     def tick(self):
         if self.paused or self._slider_drag or self.mode == "调频":
             return
-        if self.mode == "空间自聚焦":
+        if self.mode == "空间孤子":
             if self.space_process_combo.currentText().startswith("双场"):
                 if self.canvas.coupled is None:
                     self.reset_space()
@@ -1754,7 +1791,7 @@ class MainWindow(LabWindow):
         return float(np.sqrt(np.sum(intensity * r2) / total))
 
     def update_readout(self):
-        if self.mode == "空间自聚焦":
+        if self.mode == "空间孤子":
             if self.canvas.space_process.startswith("双场"):
                 sim = self.canvas.coupled
                 if sim is None:

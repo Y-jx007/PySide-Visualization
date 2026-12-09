@@ -4,6 +4,7 @@ import importlib.util
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -41,7 +42,7 @@ class TestNonlinearWindow(unittest.TestCase):
         self.app.processEvents()
 
     def test_starts_in_space_mode(self):
-        self.assertEqual(self.window.mode, "空间自聚焦")
+        self.assertEqual(self.window.mode, "空间孤子")
         self.assertEqual(self.window.stack.currentIndex(), 0)
         self.assertIsNotNone(self.window.canvas.image())
 
@@ -68,6 +69,31 @@ class TestNonlinearWindow(unittest.TestCase):
         self.window.amp_slider.setValue(100)
         self.assertAlmostEqual(self.window.amplitude(), 1.0, places=6)
         self.assertEqual(self.window.canvas.space.steps, 0)
+
+    def test_canvas_uses_640_on_torch(self):
+        if not self.window.canvas.torch_ok:
+            self.skipTest("torch/CUDA unavailable")
+        self.assertEqual(self.window.canvas.space.n, 640)
+
+    def test_cpu_fallback_uses_384_and_keeps_lattice(self):
+        with patch.object(self.module.OpticsCanvas, "_prepare_torch",
+                          return_value=False):
+            window = self.module.MainWindow()
+            window.timer.stop()
+            try:
+                self.assertFalse(window.canvas.torch_ok)
+                self.assertEqual(window.canvas.space.n, 384)
+                self.assertEqual(window.backend_label.text(), "CPU 384²")
+                window.lattice_check.setChecked(True)
+                self.assertEqual(window.canvas.space.potential.shape, (384, 384))
+            finally:
+                window.close()
+
+    def test_header_controls_share_one_height(self):
+        self.window.show()
+        self.app.processEvents()
+        self.assertEqual(self.window.space_process_combo.height(),
+                         self.window.pause_button.height())
 
     def test_space_view_and_model_switches(self):
         self.window.tick()
@@ -98,9 +124,9 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertIsNone(self.window.canvas.space.potential)
 
     def test_lattice_hidden_in_coupled_mode(self):
-        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.window.space_process_combo.setCurrentText("双场倍频")
         self.assertTrue(self.window.lattice_box.isHidden())
-        self.window.space_process_combo.setCurrentText("单场自聚焦")
+        self.window.space_process_combo.setCurrentText("单场")
         self.assertFalse(self.window.lattice_box.isHidden())
 
     def test_time_mode_steps_and_updates_the_spectrum(self):
@@ -215,7 +241,7 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertIn("周期", self.window.poling_note.text())
 
     def test_space_subprocess_switches_to_coupled(self):
-        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.window.space_process_combo.setCurrentText("双场倍频")
         self.app.processEvents()
         self.assertIsNotNone(self.window.canvas.coupled)
         self.assertTrue(self.window.model_combo.isHidden())
@@ -227,7 +253,7 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertIn("η", self.window.readout_label.text())
 
     def test_coupled_subprocess_steps_and_reports_manley_rowe(self):
-        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.window.space_process_combo.setCurrentText("双场倍频")
         steps = self.window.steps_slider.value()
         self.window.tick()
         self.assertEqual(self.window.canvas.coupled.steps, steps)
@@ -235,7 +261,7 @@ class TestNonlinearWindow(unittest.TestCase):
 
     def test_coupled_phase_view_renders(self):
         self.window.preset_combo.setCurrentText("单束")
-        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.window.space_process_combo.setCurrentText("双场倍频")
         self.window.view_combo.setCurrentText("相位 A₁")
         self.assertIsNotNone(self.window.canvas.image())
         self.window.canvas._render_coupled()
@@ -244,7 +270,7 @@ class TestNonlinearWindow(unittest.TestCase):
 
     def test_shared_scale_keeps_a_weak_harmonic_faint(self):
         self.window.preset_combo.setCurrentText("单束")
-        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.window.space_process_combo.setCurrentText("双场倍频")
         self.window.canvas.coupled.step(1)
         self.window.view_combo.setCurrentText("倍频")
         self.window.shared_scale_check.setChecked(True)
@@ -257,8 +283,8 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertLess(dark.red() + dark.green() + dark.blue(), 450)
 
     def test_space_subprocess_back_to_single(self):
-        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
-        self.window.space_process_combo.setCurrentText("单场自聚焦")
+        self.window.space_process_combo.setCurrentText("双场倍频")
+        self.window.space_process_combo.setCurrentText("单场")
         self.app.processEvents()
         self.assertFalse(self.window.model_combo.isHidden())
         self.assertTrue(self.window.coupled_box.isHidden())
@@ -266,7 +292,7 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertIn("功率", self.window.readout_label.text())
 
     def test_phase_view_shows_the_colour_legend(self):
-        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.window.space_process_combo.setCurrentText("双场倍频")
         self.assertTrue(self.window.phase_strip.isHidden())
         self.window.view_combo.setCurrentText("相位 A₁")
         self.assertFalse(self.window.phase_strip.isHidden())
@@ -274,7 +300,7 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertTrue(self.window.phase_strip.isHidden())
 
     def test_coupled_slider_applies_live(self):
-        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.window.space_process_combo.setCurrentText("双场倍频")
         self.window.canvas.coupled.step(5)
         z = self.window.canvas.coupled.z
         self.window.delta_k_slider.setValue(50)
@@ -283,7 +309,7 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertEqual(self.window.canvas.coupled.z, z)
 
     def test_coupled_drag_pauses_evolution_until_release(self):
-        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.window.space_process_combo.setCurrentText("双场倍频")
         z = self.window.canvas.coupled.z
         self.window.begin_coupled_drag()
         self.window.tick()
