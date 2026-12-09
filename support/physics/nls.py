@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
 """Focusing 2D nonlinear Schrodinger equation (cubic NLSE).
 
-    i psi_t = -1/2 laplacian(psi) - |psi|^2 psi
+    i psi_t = -1/2 laplacian(psi) - F(|psi|^2) psi + V(x,y) psi
 
-Solved with the split-step Fourier method: the cubic nonlinearity is a half
+F is selected by `model`: saturable 1/(1+I/Is) by default, pure Kerr F=I,
+cubic-quintic F=I(1-kappa I) (negative beyond 1/kappa), plus two absorbing
+variants.  V is an optional real external potential (optical lattice).
+Solved with the split-step Fourier method: the nonlinearity and V are a half
 step in real space, the dispersion is a full step in k space.  Splitting keeps
-the total power exactly (the tests check it), which matters because the
-whole point of the demo is the competition between diffraction and focusing.
+the total power exactly for the lossless models (the tests check it), which
+matters because the whole point of the demo is the competition between
+diffraction and focusing.
 
 Above a critical power the beam stops spreading and collapses; a wide noisy
 beam instead develops a field of filaments (modulational instability), and a
@@ -30,10 +34,10 @@ PALETTES = {
 
 PRESETS = ("单束", "涡旋", "双束", "噪声海")
 
-# 两种非线性模型：共振介质的可饱和响应，与真实玻璃里的 χ⁽⁵⁾ 修正。
+# 几种非线性模型：纯 Kerr、共振介质的可饱和响应，与真实玻璃里的 χ⁽⁵⁾ 修正。
 # 注意“阶”数的是场：χ⁽³⁾ 给 n₂I（∝I，Kerr），χ⁽⁵⁾ 给 n₄I²（∝I²）；
 # 写成一阶一阶相加就是 n₂I + n₄I² = n₂I (1 − κI)，κ = −n₄/n₂。
-MODELS = ("饱和", "高阶 Kerr", "双光子吸收", "饱和吸收")
+MODELS = ("饱和", "纯 Kerr", "立方-五次", "双光子吸收", "饱和吸收")
 
 
 _LUTS = {}
@@ -100,7 +104,7 @@ class NLSE:
 
     def __init__(self, size=192, extent=32.0, dt=0.02, seed=7, saturation=60.0,
                  model="饱和", kappa=0.02, two_photon=0.0, saturable_loss=0.0,
-                 backend="numpy"):
+                 backend="numpy", potential=None):
         self.n = int(size)
         self.extent = float(extent)
         self.dx = self.extent / self.n
@@ -139,6 +143,11 @@ class NLSE:
         self._torch_device = None
         self._torch_disp = None
         self._torch_disp_dt = None
+        # 外部势 V(x,y)：i psi_t = ... + V psi；只以 exp(-i V dt) 进入实空间半步。
+        self.potential = None
+        self._torch_potential = None
+        if potential is not None:
+            self.set_potential(potential)
         self.steps = 0
         self.reset("单束", 0.6, 0.01)
 
@@ -217,18 +226,30 @@ class NLSE:
 
     def _response_torch(self, intensity):
         torch = self._torch
-        if self.model == "高阶 Kerr":
-            return torch.clamp(1.0 - self.kappa * intensity, 0.0, 1.0)
+        if self.model == "纯 Kerr":
+            return torch.ones_like(intensity)
+        if self.model == "立方-五次":
+            # F(I) = I(1 - kappa I)；I > 1/kappa 时转成自散焦，下限 -1 只为数值稳定。
+            return torch.clamp(1.0 - self.kappa * intensity, -1.0, 1.0)
         return 1.0 / (1.0 + intensity / self.saturation)
 
     def _torch_advance(self, psi, count):
         torch = self._torch
         dispersion = self._torch_dispersion()
         half = 0.5 * self.dt
+        potential = None
+        if self.potential is not None:
+            if self._torch_potential is None:
+                self._torch_potential = torch.as_tensor(
+                    self.potential, dtype=torch.float64,
+                    device=self._torch_device)
+            potential = self._torch_potential
 
         def half_step(psi):
             intensity = psi.abs() ** 2
             theta = half * intensity * self._response_torch(intensity)
+            if potential is not None:
+                theta = theta - half * potential
             psi = psi * (torch.cos(theta) + 1j * torch.sin(theta))
             if self.two_photon:
                 psi = psi * torch.exp(-0.5 * self.two_photon * half * intensity)
@@ -257,6 +278,19 @@ class NLSE:
         return None
 
     # ---------- 初始条件 ----------
+    def set_potential(self, potential):
+        """Install a real external potential V(x,y), or None to remove it."""
+        if potential is None:
+            self.potential = None
+            self._torch_potential = None
+            return
+        array = np.asarray(potential, dtype=float)
+        if array.shape != (self.n, self.n):
+            raise ValueError(
+                "potential must have shape (%d, %d)" % (self.n, self.n))
+        self.potential = array
+        self._torch_potential = None
+
     def reset(self, preset="单束", amplitude=0.6, noise=0.01):
         r2 = self.X ** 2 + self.Y ** 2
         rng = np.random.default_rng(self.seed)
@@ -302,14 +336,17 @@ class NLSE:
     def response(self, intensity):
         """Effective nonlinear factor: 1 at weak light, smaller when saturated.
 
-        "饱和" is the two-level response 1/(1+I/Is).  "高阶 Kerr" keeps the
-        expansion one step further: n = n₂I + n₄I², i.e. χ⁽³⁾ plus the χ⁽⁵⁾
-        correction, factored as n₂I(1 − κI) with κ = −n₄/n₂.  Real glasses
-        turn defocusing once κI passes 1.
+        "饱和" is the two-level response 1/(1+I/Is).  "纯 Kerr" is F=I.
+        "立方-五次" keeps the expansion one step further: n = n₂I + n₄I²,
+        i.e. χ⁽³⁾ plus the χ⁽⁵⁾ correction, factored as n₂I(1 − κI) with
+        κ = −n₄/n₂.  Real glasses turn defocusing once κI passes 1; the
+        factor is allowed to go negative (floor -1 for numerical stability).
         """
         intensity = np.asarray(intensity, dtype=float)
-        if self.model == "高阶 Kerr":
-            return np.clip(1.0 - self.kappa * intensity, 0.0, 1.0)
+        if self.model == "纯 Kerr":
+            return np.ones_like(intensity)
+        if self.model == "立方-五次":
+            return np.clip(1.0 - self.kappa * intensity, -1.0, 1.0)
         return 1.0 / (1.0 + intensity / self.saturation)
 
     def step(self, count=1):
@@ -328,9 +365,12 @@ class NLSE:
         psi = self.psi
         half = 0.5 * self.dt
         dispersion = self.dispersion_operator()
+        potential = self.potential
         for _ in range(int(count)):
             intensity = np.abs(psi) ** 2
             theta = half * intensity * self.response(intensity)
+            if potential is not None:
+                theta = theta - half * potential
             psi = psi * (np.cos(theta) + 1j * np.sin(theta))
             if self.two_photon:
                 # 双光子吸收：dI/dt = -beta I^2，即幅度的指数衰减率 beta I/2
@@ -344,6 +384,8 @@ class NLSE:
             psi = np.fft.ifft2(np.fft.fft2(psi) * dispersion)
             intensity = np.abs(psi) ** 2
             theta = half * intensity * self.response(intensity)
+            if potential is not None:
+                theta = theta - half * potential
             psi = psi * (np.cos(theta) + 1j * np.sin(theta))
             if self.two_photon:
                 psi = psi * np.exp(-0.5 * self.two_photon * half * intensity)

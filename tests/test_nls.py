@@ -70,7 +70,7 @@ class TestSplitStep(unittest.TestCase):
 class TestModels(unittest.TestCase):
     def test_response_is_one_at_weak_light(self):
         sim = NLSE(size=64)
-        for model in ("饱和", "高阶 Kerr"):
+        for model in ("饱和", "纯 Kerr", "立方-五次"):
             sim.model = model
             self.assertAlmostEqual(float(sim.response(0.0)), 1.0, places=9)
 
@@ -80,16 +80,25 @@ class TestModels(unittest.TestCase):
         value = float(sim.response(np.array([sim.saturation]))[0])
         self.assertAlmostEqual(value, 0.5, places=9)
 
-    def test_kerr5_response_shuts_off_beyond_one_over_kappa(self):
+    def test_pure_kerr_response_is_flat(self):
         sim = NLSE(size=64)
-        sim.model = "高阶 Kerr"
+        sim.model = "纯 Kerr"
+        values = sim.response(np.array([0.0, 10.0, 1e6]))
+        np.testing.assert_allclose(values, 1.0)
+
+    def test_kerr5_turns_negative_beyond_one_over_kappa(self):
+        sim = NLSE(size=64)
+        sim.model = "立方-五次"
         sim.kappa = 0.02
-        self.assertAlmostEqual(float(sim.response(np.array([25.0]))[0]), 0.5, places=9)
-        self.assertEqual(float(sim.response(np.array([80.0]))[0]), 0.0)
+        self.assertAlmostEqual(float(sim.response(np.array([25.0]))[0]), 0.5,
+                               places=9)
+        self.assertAlmostEqual(float(sim.response(np.array([80.0]))[0]), -0.6,
+                               places=9)
+        self.assertEqual(float(sim.response(np.array([1e6]))[0]), -1.0)
 
     def test_kerr5_defocuses_where_the_saturable_model_collapses(self):
         sim = NLSE(size=96)
-        sim.model = "高阶 Kerr"
+        sim.model = "立方-五次"
         sim.kappa = 0.03
         sim.reset("单束", 1.0, 0.0)
         peak = sim.peak()
@@ -100,6 +109,53 @@ class TestModels(unittest.TestCase):
         sim.step(300)
         self.assertLess(kerr5_peak, 2.5 * peak)
         self.assertGreater(sim.peak(), 2.5 * peak)
+
+    def test_lossless_models_keep_power(self):
+        for model in ("纯 Kerr", "立方-五次"):
+            sim = NLSE(size=64, model=model)
+            sim.reset("单束", 1.0, 0.0)
+            before = sim.power()
+            sim.step(200)
+            self.assertLess(abs(sim.power() - before) / before, 1e-9)
+
+
+class TestPotential(unittest.TestCase):
+    def test_shape_is_validated(self):
+        sim = NLSE(size=32)
+        with self.assertRaises(ValueError):
+            sim.set_potential(np.zeros((4, 4)))
+
+    def test_uniform_potential_shifts_the_phase(self):
+        sim = NLSE(size=32, model="纯 Kerr")
+        sim.psi = np.ones((32, 32), dtype=np.complex128)
+        sim.set_potential(np.full((32, 32), 0.5))
+        sim.step(1)
+        expected = (1.0 - 0.5) * sim.dt
+        np.testing.assert_allclose(np.angle(sim.psi[0, 0]), expected,
+                                   atol=1e-9)
+
+    def test_potential_keeps_power_and_torch_matches_numpy(self):
+        try:
+            import torch  # noqa: F401
+        except ImportError:
+            self.skipTest("torch not installed")
+        x = (np.arange(32) - 16) * 1.0
+        X, Y = np.meshgrid(x, x, indexing="xy")
+        potential = 0.1 * (np.cos(np.pi * X / 4.0) ** 2
+                           + np.cos(np.pi * Y / 4.0) ** 2)
+        cpu = NLSE(size=32, model="立方-五次", kappa=0.02)
+        cpu.reset("单束", 0.8, 0.0)
+        cpu.set_potential(potential)
+        gpu = NLSE(size=32, model="立方-五次", kappa=0.02)
+        gpu.psi = cpu.psi.copy()
+        gpu.set_potential(potential)
+        gpu.enable_torch(device="cpu")
+        gpu.warm_torch()
+        p0 = cpu.power()
+        cpu.step(10)
+        gpu.step(10)
+        self.assertLess(abs(cpu.power() - p0) / p0, 1e-9)
+        self.assertLess(float(np.max(np.abs(cpu.psi - gpu.psi))), 1e-11)
 
 
 class TestSpectrum(unittest.TestCase):

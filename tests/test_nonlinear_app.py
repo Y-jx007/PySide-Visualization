@@ -74,9 +74,32 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertIsNot(self.window.canvas.image(), field_image)
         self.window.view_combo.setCurrentText("场")
         self.assertTrue(self.window.model_kappa_slider.isHidden())
-        self.window.model_combo.setCurrentText("高阶 Kerr")
-        self.assertEqual(self.window.canvas.space.model, "高阶 Kerr")
+        self.window.model_combo.setCurrentText("立方-五次")
+        self.assertEqual(self.window.canvas.space.model, "立方-五次")
         self.assertFalse(self.window.model_kappa_slider.isHidden())
+
+    def test_model_list_has_pure_kerr_and_cubic_quintic(self):
+        models = [self.window.model_combo.itemText(i)
+                  for i in range(self.window.model_combo.count())]
+        self.assertIn("纯 Kerr", models)
+        self.assertIn("立方-五次", models)
+
+    def test_lattice_toggle_installs_a_potential(self):
+        self.assertIsNone(self.window.canvas.space.potential)
+        self.window.lattice_check.setChecked(True)
+        self.assertIsNotNone(self.window.canvas.space.potential)
+        self.assertEqual(self.window.canvas.space.potential.shape,
+                         (self.window.canvas.space.n,
+                          self.window.canvas.space.n))
+        self.assertFalse(self.window.lattice_depth_slider.isHidden())
+        self.window.lattice_check.setChecked(False)
+        self.assertIsNone(self.window.canvas.space.potential)
+
+    def test_lattice_hidden_in_coupled_mode(self):
+        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        self.assertTrue(self.window.lattice_check.isHidden())
+        self.window.space_process_combo.setCurrentText("单场自聚焦")
+        self.assertFalse(self.window.lattice_check.isHidden())
 
     def test_time_mode_steps_and_updates_the_spectrum(self):
         self.switch("时间孤子")
@@ -242,6 +265,16 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertAlmostEqual(
             self.window.canvas.coupled.couplings[0].detune, 5.0, places=9)
         self.assertEqual(self.window.canvas.coupled.z, z)
+
+    def test_coupled_drag_pauses_evolution_until_release(self):
+        self.window.space_process_combo.setCurrentText("双场倍频（x–y）")
+        z = self.window.canvas.coupled.z
+        self.window.begin_coupled_drag()
+        self.window.tick()
+        self.assertEqual(self.window.canvas.coupled.z, z)
+        self.window.end_coupled_drag()
+        self.window.tick()
+        self.assertGreater(self.window.canvas.coupled.z, z)
 
 
 if __name__ == "__main__":

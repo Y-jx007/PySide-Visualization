@@ -14,7 +14,7 @@ import time
 
 import numpy as np
 
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QFont, QImage
 
 from common.lab_window import LabWindow
 from common.qt_base import (
@@ -88,6 +88,9 @@ SPACE_HTML = (
     "衍射想摊开、自聚焦想收紧：低于阈值散开，超过则坍缩。</div>"
     '<div style="font-size:10px; color:#5c5c5c; margin-top:2px;">'
     "饱和 |ψ|²/(1+|ψ|²/I<sub>s</sub>)：强光时响应封顶，坍缩停在有限尺度。</div>"
+    '<div style="font-size:10px; color:#4a4a4a; margin-top:2px;">'
+    "纯 Kerr：F=I；立方-五次：F=I(1−κI)，κI&gt;1 后转自散焦；"
+    "光学晶格：V=−V₀[cos²(πx/a)+cos²(πy/a)]。</div>"
 )
 
 SPACE_SHG_HTML = (
@@ -116,8 +119,8 @@ DOUBLE_HTML = (
 
 TIPS = {
     "空间自聚焦": (
-        "左键可再种一束光；「空间过程」可切到双场倍频（x–y），"
-        "查看基频、倍频、总强度或相位。"
+        "左键可再种一束光；「空间过程」可切到双场倍频（x–y）；"
+        "「光学晶格」给单场加周期势 V(x,y)。"
     ),
     "时间孤子": (
         "横轴是延迟时间 t = t_lab − z/v_g，竖轴是传播距离 z；"
@@ -173,7 +176,7 @@ class ResponsePlot(QWidget):
         self.peak = 0.0
         self.setToolTip(
             "横轴光强，纵轴响应因子与能级布居：ΔN/N = 1/(1+I/Iₛ) 是还能响应的比例，"
-            "N₁、N₂ 在强光下趋于均分（漂白），竖线是当前峰值。"
+            "N₁、N₂ 在强光下趋于均分（漂白）；立方-五次模型里响应可以变负（自散焦）。"
         )
 
     def update_state(self, sim, peak):
@@ -197,19 +200,34 @@ class ResponsePlot(QWidget):
         plot = QRectF(left, top, max(10.0, rect.width() - left - right),
                       max(10.0, rect.height() - top - bottom))
         saturable = sim.model == "饱和"
-        x_max = 2.0 * sim.saturation if saturable else max(1.0 / max(sim.kappa, 1e-6), 1.0)
+        saturating = sim.model in ("饱和", "双光子吸收", "饱和吸收")
+        negative = sim.model == "立方-五次"
+        if saturating:
+            x_max = 2.0 * sim.saturation
+        elif sim.model == "纯 Kerr":
+            x_max = max(2.0 * self.peak, 1.0)
+        elif negative:
+            x_max = min(2.0 / max(sim.kappa, 1e-6), 200.0)
+        else:
+            x_max = max(1.0 / max(sim.kappa, 1e-6), 1.0)
         x = np.linspace(0.0, x_max, 140)
+        y_lo = -1.0 if negative else 0.0
 
         def sx(value):
             return plot.left() + plot.width() * min(max(value / x_max, 0.0), 1.0)
 
         def sy(value):
-            return plot.bottom() - plot.height() * min(max(value, 0.0), 1.0)
+            frac = (value - y_lo) / (1.0 - y_lo)
+            return plot.bottom() - plot.height() * min(max(frac, 0.0), 1.0)
 
         painter.setPen(QPen(QColor(238, 238, 238), 1))
         for fraction in (0.25, 0.5, 0.75):
-            y = sy(fraction)
+            y = sy(y_lo + fraction * (1.0 - y_lo))
             painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
+        if negative:
+            painter.setPen(QPen(QColor(170, 170, 170), 1, Qt.DashLine))
+            painter.drawLine(QPointF(plot.left(), sy(0.0)),
+                             QPointF(plot.right(), sy(0.0)))
         painter.setPen(QPen(QColor(190, 190, 190), 1))
         painter.drawLine(QPointF(plot.left(), plot.bottom()),
                          QPointF(plot.right(), plot.bottom()))
@@ -236,8 +254,9 @@ class ResponsePlot(QWidget):
         painter.setFont(font)
         painter.setPen(QColor(110, 110, 110))
         # 和振子 P(E) 一致的轴标注：纵轴名在轴上方，横轴名在轴右端
-        ratio = (1.0 / (1.0 + self.peak / sim.saturation) if saturable
-                 else max(1.0 - sim.kappa * self.peak, 0.0))
+        ratio = (1.0 / (1.0 + self.peak / sim.saturation) if saturating
+                 else (1.0 if sim.model == "纯 Kerr"
+                       else 1.0 - sim.kappa * self.peak))
         painter.drawText(QRectF(plot.left() + 2, plot.top() - 14, 90, 12),
                          Qt.AlignLeft, "响应 ↑ %.2f" % ratio)
         painter.drawText(QRectF(plot.right() - 40, plot.bottom() + 2, 38, 12),
@@ -919,6 +938,7 @@ class MainWindow(LabWindow):
         self.canvas = OpticsCanvas(self)
         self.mode = MODES[0]
         self.paused = False
+        self._slider_drag = False
         self._frames = 0
         self._fps_clock = time.perf_counter()
         self.init_ui()
@@ -955,6 +975,12 @@ class MainWindow(LabWindow):
         self.stack.addWidget(self.build_time_page())
         self.stack.addWidget(self.build_doubling_page())
         column.addWidget(self.stack, 1)
+
+        # 默认 Sans Serif 在部分 Windows 上会整段丢掉 ∂/ψ；Segoe UI Symbol 有完整数学字形。
+        math_font = QFont("Segoe UI Symbol")
+        math_font.setPointSizeF(10.0)
+        for label in (self.space_label, self.time_label, self.double_label):
+            label.setFont(math_font)
 
         self.pause_button = QPushButton("暂停", self)
         self.pause_button.clicked.connect(self.toggle_pause)
@@ -1043,12 +1069,18 @@ class MainWindow(LabWindow):
             "相位失配 Δk", -200, 200, 0, formatter=lambda v: "%+.1f" % (v / 10.0)
         )
         self.delta_k_slider.valueChanged.connect(self.on_coupled_params)
+        self.delta_k_slider.slider.sliderPressed.connect(self.begin_coupled_drag)
+        self.delta_k_slider.slider.sliderReleased.connect(self.end_coupled_drag)
         self.delta_k_slider.setVisible(False)
         run_layout.addWidget(self.delta_k_slider)
         self.coupling_kappa_slider = LabeledSlider(
             "χ² 耦合 κ", 20, 200, 100, formatter=lambda v: "%.2f" % (v / 100.0)
         )
         self.coupling_kappa_slider.valueChanged.connect(self.on_coupled_params)
+        self.coupling_kappa_slider.slider.sliderPressed.connect(
+            self.begin_coupled_drag)
+        self.coupling_kappa_slider.slider.sliderReleased.connect(
+            self.end_coupled_drag)
         self.coupling_kappa_slider.setVisible(False)
         run_layout.addWidget(self.coupling_kappa_slider)
         self.log_check = QCheckBox("对数强度（−30 dB）")
@@ -1067,9 +1099,9 @@ class MainWindow(LabWindow):
         self.model_combo.addItems(MODELS)
         self.model_combo.currentTextChanged.connect(self.on_model)
         self.model_combo.setToolTip(
-            "饱和：1/(1+I/Iₛ)；高阶 Kerr：n₂I + n₄I²，因子 1−κI；"
-            "双光子吸收：折射之外还会吸收，dI/dt = −βI²，越亮耗得越快；"
-            "饱和吸收：α = α₀/(1+I/Iₛ)，越亮越透明（可饱和吸收体、被动锁模）。"
+            "饱和：1/(1+I/Iₛ)；纯 Kerr：F=I；立方-五次：F=I(1−κI)，"
+            "κI>1 后转自散焦；双光子吸收：dI/dt = −βI²；"
+            "饱和吸收：α = α₀/(1+I/Iₛ)，越亮越透明。"
         )
         selects.addWidget(self.model_combo, 1)
         run_layout.addLayout(selects)
@@ -1079,6 +1111,22 @@ class MainWindow(LabWindow):
         self.model_kappa_slider.valueChanged.connect(self.on_model_kappa)
         self.model_kappa_slider.setVisible(False)
         run_layout.addWidget(self.model_kappa_slider)
+        self.lattice_check = QCheckBox("光学晶格")
+        self.lattice_check.setToolTip(
+            "V = −V₀[cos²(πx/a)+cos²(πy/a)]：负势阱把光拉向格点。"
+        )
+        self.lattice_check.toggled.connect(self.on_lattice)
+        run_layout.addWidget(self.lattice_check)
+        self.lattice_depth_slider = LabeledSlider(
+            "晶格深度 V₀", 0, 200, 80, formatter=lambda v: "%.2f" % (v / 100.0))
+        self.lattice_depth_slider.valueChanged.connect(self.on_lattice)
+        self.lattice_depth_slider.setVisible(False)
+        run_layout.addWidget(self.lattice_depth_slider)
+        self.lattice_period_slider = LabeledSlider(
+            "晶格周期 a", 20, 80, 40, formatter=lambda v: "%.1f" % (v / 10.0))
+        self.lattice_period_slider.valueChanged.connect(self.on_lattice)
+        self.lattice_period_slider.setVisible(False)
+        run_layout.addWidget(self.lattice_period_slider)
         self.phase_strip = PhaseStrip()
         self.phase_strip.setVisible(False)
         run_layout.addWidget(self.phase_strip)
@@ -1258,6 +1306,7 @@ class MainWindow(LabWindow):
         self.stack.setCurrentIndex(MODES.index(name))
         self.canvas.mode = name
         self._update_phase_strip()
+        self._slider_drag = False
         self.paused = False
         self.pause_button.setText("暂停")
         self.pause_button.setEnabled(name != "调频")
@@ -1283,7 +1332,7 @@ class MainWindow(LabWindow):
     def on_model(self, name):
         sim = self.canvas.space
         sim.model = name
-        self.model_kappa_slider.setVisible(name == "高阶 Kerr")
+        self.model_kappa_slider.setVisible(name == "立方-五次")
         sim.kappa = self.model_kappa_slider.value() / 1000.0
         # 双光子吸收：吸收型的 χ⁽³⁾，强度越高耗得越快（系数固定在模型里）
         sim.two_photon = 0.05 if name == "双光子吸收" else 0.0
@@ -1294,8 +1343,31 @@ class MainWindow(LabWindow):
         self.canvas.space.kappa = value / 1000.0
         self.reset_space()
 
+    def on_lattice(self, _value=None):
+        enabled = self.lattice_check.isChecked()
+        single = not self.canvas.space_process.startswith("双场")
+        self.lattice_depth_slider.setVisible(enabled and single)
+        self.lattice_period_slider.setVisible(enabled and single)
+        self.apply_lattice()
+
+    def apply_lattice(self, render=True):
+        sim = self.canvas.space
+        if not self.lattice_check.isChecked():
+            sim.set_potential(None)
+        else:
+            depth = self.lattice_depth_slider.value() / 100.0
+            period = max(self.lattice_period_slider.value() / 10.0, 0.5)
+            sim.set_potential(
+                -depth * (np.cos(np.pi * sim.X / period) ** 2
+                          + np.cos(np.pi * sim.Y / period) ** 2)
+            )
+        if render and self.mode == "空间自聚焦":
+            self.canvas.render_frame()
+            self.update_readout()
+
     def on_space_process(self, name):
         """单场 Kerr 与双场倍频共用这张画布，只切换面板与视图。"""
+        self._slider_drag = False
         coupled = name.startswith("双场")
         self.canvas.space_process = name
         self.space_label.setText(SPACE_SHG_HTML if coupled else SPACE_HTML)
@@ -1313,15 +1385,28 @@ class MainWindow(LabWindow):
         )
         self.model_combo.setVisible(not coupled)
         self.model_kappa_slider.setVisible(
-            not coupled and self.model_combo.currentText() == "高阶 Kerr"
+            not coupled and self.model_combo.currentText() == "立方-五次"
         )
         self.micro_box.setVisible(not coupled)
         self.delta_k_slider.setVisible(coupled)
         self.coupling_kappa_slider.setVisible(coupled)
+        self.lattice_check.setVisible(not coupled)
+        show_lattice = (not coupled) and self.lattice_check.isChecked()
+        self.lattice_depth_slider.setVisible(show_lattice)
+        self.lattice_period_slider.setVisible(show_lattice)
+        if not coupled:
+            self.apply_lattice(render=False)
         self.log_check.setEnabled(True)
         self._update_phase_strip()
         if self.mode == "空间自聚焦":
             self.reset_space()
+
+    def begin_coupled_drag(self):
+        """拖动参数时先停住演化，只刷新当前帧。"""
+        self._slider_drag = True
+
+    def end_coupled_drag(self):
+        self._slider_drag = False
 
     def on_coupled_params(self, _value=None):
         """Δk/κ 实时写入耦合项，不重置 A1/A2，也不打断传播。"""
@@ -1472,6 +1557,7 @@ class MainWindow(LabWindow):
 
     def reset(self):
         self.paused = False
+        self._slider_drag = False
         self.pause_button.setText("暂停")
         if self.mode == "空间自聚焦":
             self.reset_space()
@@ -1488,7 +1574,7 @@ class MainWindow(LabWindow):
         self.pause_button.setText("继续" if self.paused else "暂停")
 
     def tick(self):
-        if self.paused or self.mode == "调频":
+        if self.paused or self._slider_drag or self.mode == "调频":
             return
         if self.mode == "空间自聚焦":
             if self.space_process_combo.currentText().startswith("双场"):
