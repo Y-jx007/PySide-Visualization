@@ -1,4 +1,5 @@
 import threading
+import time
 
 from common.qt_base import (FPSCounter, QCheckBox, QComboBox, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
                             QMainWindow, QMessageBox, QOpenGLWidget, QPushButton, QScrollArea, QSizePolicy,
@@ -454,6 +455,8 @@ class TaichiCanvas(QOpenGLWidget):
         self.substeps = 1
         self.substeps_capped = False
         self.show_potential = True
+        self.last_advance = 0.0
+        self.frame_budget = 0.020
         init_hue_lut()
 
     def initializeGL(self):
@@ -522,8 +525,22 @@ class TaichiCanvas(QOpenGLWidget):
 
     def update_simulation(self):
         steps = int(simulation_params[None].steps_per_frame)
+        dt = float(simulation_params[None].time_step)
+        deadline = time.perf_counter() + self.frame_budget
+        done = 0
         if self.method == "ssfm":
-            self.ssfm.step(steps)
+            # Chunk by one step so a large "steps/frame" value cannot block the
+            # GUI for hundreds of milliseconds; the leftover steps are simply
+            # taken in the next frame.
+            for _ in range(steps):
+                self.ssfm.step(1)
+                done += 1
+                # GPU work is asynchronous; sync periodically or the wall-clock
+                # budget would be checked before the steps actually run.
+                if done % 4 == 0 or time.perf_counter() >= deadline:
+                    self.ssfm.synchronize()
+                if time.perf_counter() >= deadline:
+                    break
             # complex64 的 cuFFT 每步丢 ~2e-7 模；每 16 帧修一次就够，
             # 状态栏三位小数看不出来，省掉每帧一次 2.3M 点归约。
             self._ssfm_frames += 1
@@ -540,14 +557,18 @@ class TaichiCanvas(QOpenGLWidget):
         else:
             self._ssfm_texture = None
             bc = BC_CODES[self.bc]
-            dt = float(simulation_params[None].time_step)
             m, capped = rk4_substep_plan(dt, self._potential_absmax)
             self.substeps = m
             self.substeps_capped = capped
             sub_dt = dt / m
-            for _ in range(steps * m):
-                update_psi(bc, sub_dt)
+            for _ in range(steps):
+                for _ in range(m):
+                    update_psi(bc, sub_dt)
+                done += 1
+                if time.perf_counter() >= deadline:
+                    break
             visualize(1 if self.show_potential else 0)
+        self.last_advance = done * dt
         self._texture_dirty = True
         self.update()
 
@@ -1060,8 +1081,7 @@ class MainWindow(QMainWindow):
                 self._shown_substeps = self.canvas.substeps
                 self._shown_capped = self.canvas.substeps_capped
                 self.lbl_method.setText(self._method_text())
-            self._sim_time += (simulation_params[None].steps_per_frame
-                               * simulation_params[None].time_step)
+            self._sim_time += self.canvas.last_advance
 
         fps = self.fps_counter.tick() if panel.simulation_running else None
         if fps is not None:

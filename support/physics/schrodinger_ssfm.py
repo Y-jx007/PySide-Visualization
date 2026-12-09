@@ -157,6 +157,11 @@ class SplitStepSchrodinger:
         return np.ascontiguousarray(
             np.stack((block.real, block.imag), axis=-1), dtype=np.float32)
 
+    def synchronize(self):
+        """Wait for queued GPU work (used by the frame time budget)."""
+        if self._torch is not None and self._device.type == "cuda":
+            self._torch.cuda.synchronize(self._device)
+
     def rgba_texture(self, show_potential, hue_lut):
         """Render the SSFM frame on the GPU, returning one packed RGBA array.
 
