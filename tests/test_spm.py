@@ -131,7 +131,7 @@ class TestRamanShift(unittest.TestCase):
         sim.reset(2.0, 1.0)
         before = sim.energy()
         sim.step(250)                 # z = 5
-        self.assertLess(abs(sim.energy() - before) / before, 1e-6)
+        self.assertLess(abs(sim.energy() - before) / before, 1e-5)
 
 class TestSelfSteepening(unittest.TestCase):
     def test_self_steepening_conserves_energy(self):

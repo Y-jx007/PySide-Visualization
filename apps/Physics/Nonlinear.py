@@ -2032,6 +2032,10 @@ class MainWindow(LabWindow):
             "走离 δ", 0, 200, 60, formatter=lambda v: "%.2f" % (v / 100.0))
         self.walk_slider.valueChanged.connect(self.refresh_doubling)
         crystal_layout.addWidget(self.walk_slider)
+        self.pulse_gamma_slider = LabeledSlider(
+            "χ³ γ", 0, 100, 0, formatter=lambda v: "%.2f" % (v / 100.0))
+        self.pulse_gamma_slider.valueChanged.connect(self.refresh_doubling)
+        crystal_layout.addWidget(self.pulse_gamma_slider)
         self.seed_slider = LabeledSlider(
             "输入 a₂", 10, 100, 60, formatter=lambda v: "%.2f" % (v / 100.0))
         self.seed_slider.valueChanged.connect(self.refresh_doubling)
@@ -2349,6 +2353,7 @@ class MainWindow(LabWindow):
         self.length_slider.setVisible(name != "孪生光束")
         self.symmetric_check.setVisible(name != "孪生光束")
         self.walk_slider.setVisible(name == "脉冲倍频")
+        self.pulse_gamma_slider.setVisible(name == "脉冲倍频")
         self.seed_slider.setVisible(mixing)
 
     def on_process(self, name):
@@ -2472,6 +2477,7 @@ class MainWindow(LabWindow):
         elif process == "脉冲倍频":
             pulse = self.canvas.pulse
             pulse.walk = self.walk_slider.value() / 100.0
+            pulse.gamma = self.pulse_gamma_slider.value() / 100.0
             pulse.length = length
             pulse.kappa = kappa
             pulse.dz = pulse.length / pulse.steps

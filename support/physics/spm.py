@@ -32,7 +32,7 @@ class TemporalNLSE:
 
     def __init__(self, points=512, window=16.0, beta2=1.0, gamma=1.0,
                  dz=0.02, rows=512, raman=0.0, self_steepening=0.0,
-                 tau1=0.0122, tau2=0.032, backend="numpy"):
+                 tau1=0.2, tau2=0.6, backend="numpy"):
         self.n = int(points)
         self.window = float(window)
         self.dt = self.window / self.n
@@ -61,6 +61,8 @@ class TemporalNLSE:
         self._torch_device = None
         self._torch_disp = None
         self._torch_disp_dz = None
+        self._torch_H = None
+        self._torch_half = None
         self.reset(2.0, 1.0)
 
     # ---------- 可选 torch 后端 ----------
@@ -93,11 +95,62 @@ class TemporalNLSE:
         torch = self._torch
         dummy = torch.zeros(self.n, dtype=torch.complex128,
                             device=self._torch_device)
-        self._torch_advance(dummy, 1, push=False)
+        if self.raman or self.self_steepening:
+            self._torch_step_rk4(dummy, 1, push=False)
+        else:
+            self._torch_advance(dummy, 1, push=False)
         if self._torch_device.type == "cuda":
             torch.cuda.synchronize(self._torch_device)
         self._torch_warm = True
         return True
+
+    def _torch_raman_H(self):
+        if self._torch_H is None:
+            self._torch_H = self._torch.as_tensor(
+                self._raman_kernel(), dtype=self._torch.complex128,
+                device=self._torch_device)
+        return self._torch_H
+
+    def _torch_half_lin(self):
+        if self._torch_half is None:
+            self._torch_half = self._torch.as_tensor(
+                np.exp(-0.5j * self.beta2 * self.omega ** 2 * self.dz),
+                dtype=self._torch.complex128, device=self._torch_device)
+        return self._torch_half
+
+    def _torch_nonlinear_derivative(self, field):
+        torch = self._torch
+        intensity = field.abs() ** 2
+        if self.raman:
+            delayed = torch.fft.ifft(
+                torch.fft.fft(intensity) * self._torch_raman_H()).real
+            response = intensity + self.raman * (intensity - delayed)
+        else:
+            response = intensity
+        derivative = 1j * self.gamma * response * field
+        if self.self_steepening:
+            omega = torch.as_tensor(self.omega, dtype=torch.float64,
+                                    device=self._torch_device)
+            steep = torch.fft.ifft(
+                1j * omega * torch.fft.fft(intensity * field))
+            derivative = derivative + self.gamma * self.self_steepening * steep
+        return derivative
+
+    def _torch_step_rk4(self, field, count, push=True):
+        torch = self._torch
+        half = self._torch_half_lin()
+        h = self.dz
+        for _ in range(int(count)):
+            field = torch.fft.ifft(torch.fft.fft(field) * half)
+            k1 = self._torch_nonlinear_derivative(field)
+            k2 = self._torch_nonlinear_derivative(field + 0.5 * h * k1)
+            k3 = self._torch_nonlinear_derivative(field + 0.5 * h * k2)
+            k4 = self._torch_nonlinear_derivative(field + h * k3)
+            field = field + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+            field = torch.fft.ifft(torch.fft.fft(field) * half)
+            if push:
+                self._push((field.abs() ** 2).detach().cpu().numpy())
+        return field
 
     def _torch_dispersion(self):
         if self._torch_disp is None or self._torch_disp_dz != self.dz:
@@ -152,8 +205,16 @@ class TemporalNLSE:
 
     # ---------- 推进 ----------
     def step(self, count=1):
-        if (self.backend == "torch" and self.torch_ready
-                and not self.raman and not self.self_steepening):
+        if self.backend == "torch" and self.torch_ready:
+            if self.raman or self.self_steepening:
+                field = self._torch.as_tensor(
+                    self.field, dtype=self._torch.complex128,
+                    device=self._torch_device)
+                field = self._torch_step_rk4(field, count, push=True)
+                self.field = field.detach().cpu().numpy().astype(
+                    np.complex128, copy=False)
+                self.steps += int(count)
+                return self.field
             return self._step_torch(count)
         return self._step_numpy(count)
 
@@ -174,14 +235,15 @@ class TemporalNLSE:
         if self.raman:
             delayed = np.fft.ifft(
                 np.fft.fft(intensity) * self._raman_kernel()).real
-            response = (1.0 - self.raman) * intensity + self.raman * delayed
+            response = (intensity
+                        + self.raman * (intensity - delayed))
         else:
             response = intensity
-        derivative = -1j * self.gamma * response * field
+        derivative = 1j * self.gamma * response * field
         if self.self_steepening:
             steep = np.fft.ifft(
                 (1j * self.omega) * np.fft.fft(intensity * field))
-            derivative = derivative - self.gamma * self.self_steepening * steep
+            derivative = derivative + self.gamma * self.self_steepening * steep
         return derivative
 
     def _step_numpy(self, count=1):

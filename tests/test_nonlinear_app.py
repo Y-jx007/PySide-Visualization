@@ -444,6 +444,13 @@ class TestNonlinearWindow(unittest.TestCase):
         self.window.fwm_gamma_i_slider.setValue(50)
         self.assertAlmostEqual(coupling.gamma_i, 0.5, places=9)
 
+    def test_pulse_gamma_reaches_the_solver(self):
+        self.switch("调频")
+        self.window.process_combo.setCurrentText("脉冲倍频")
+        self.window.pulse_gamma_slider.setValue(40)
+        self.assertAlmostEqual(self.window.canvas.pulse.gamma, 0.40,
+                               places=9)
+
     def test_fwm_runaway_pauses_instead_of_freezing(self):
         self.window.space_process_combo.setCurrentText("四波混频")
         self.window.canvas.fwm_coupled.max_abs = 0.5

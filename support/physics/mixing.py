@@ -222,13 +222,15 @@ class PulseSHG:
     """
 
     def __init__(self, points=256, window=8.0, length=1.0, steps=120,
-                 kappa=1.0, delta_k=0.0, walk=0.0, beta1=0.05, beta2=0.10):
+                 kappa=1.0, delta_k=0.0, walk=0.0, beta1=0.05, beta2=0.10,
+                 gamma=0.0):
         self.n = int(points)
         self.window = float(window)
         self.dt = self.window / self.n
         self.length = float(length)
         self.steps = int(steps)
         self.kappa = float(kappa)
+        self.gamma = float(gamma)
         self.delta_k = float(delta_k)
         self.walk = float(walk)
         self.beta1 = float(beta1)
@@ -259,6 +261,11 @@ class PulseSHG:
         phase = np.exp(-1j * self.delta_k * z)
         src1 = 1j * self.kappa * a2 * np.conj(a1) * np.conj(phase)
         src2 = 0.5j * self.kappa * a1 * a1 * phase
+        if self.gamma:
+            i1 = np.abs(a1) ** 2
+            i2 = np.abs(a2) ** 2
+            src1 = src1 + 1j * self.gamma * (i1 + 2.0 * i2) * a1
+            src2 = src2 + 1j * self.gamma * (2.0 * i1 + i2) * a2
         return src1, src2
 
     def step(self, count=1):

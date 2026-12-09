@@ -45,6 +45,18 @@ class TorchBackendTests(unittest.TestCase):
         np.testing.assert_allclose(gpu.field, reference.field, atol=1e-10)
         self.assertEqual(gpu.filled, reference.filled)
 
+    def test_temporal_torch_effects_match_numpy(self):
+        reference = TemporalNLSE(points=256, rows=64, raman=0.02,
+                                 self_steepening=0.01)
+        gpu = TemporalNLSE(points=256, rows=64, raman=0.02,
+                           self_steepening=0.01, backend="torch")
+        self.assertTrue(gpu.enable_torch("cpu"))
+        self.assertTrue(gpu.warm_torch())
+        for _ in range(3):
+            reference.step(2)
+            gpu.step(2)
+        np.testing.assert_allclose(gpu.field, reference.field, atol=1e-10)
+
     def test_numpy_backend_is_default(self):
         sim = NLSE(size=32)
         self.assertFalse(sim.torch_ready)

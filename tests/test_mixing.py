@@ -120,6 +120,19 @@ class TestPulseSHG(unittest.TestCase):
                  + 2.0 * float(np.sum(np.abs(pulse.a2) ** 2)))
         self.assertLess(abs(after - before) / before, 1e-9)
 
+    def test_kerr_spm_is_optional_and_conservative(self):
+        plain = PulseSHG(points=128, length=1.0, steps=100, walk=0.2)
+        plain.step(100)
+        kerr = PulseSHG(points=128, length=1.0, steps=100, walk=0.2,
+                        gamma=0.5)
+        before = (float(np.sum(np.abs(kerr.a1) ** 2))
+                  + 2.0 * float(np.sum(np.abs(kerr.a2) ** 2)))
+        kerr.step(100)
+        after = (float(np.sum(np.abs(kerr.a1) ** 2))
+                 + 2.0 * float(np.sum(np.abs(kerr.a2) ** 2)))
+        self.assertLess(abs(after - before) / before, 1e-9)
+        self.assertGreater(float(np.max(np.abs(kerr.a1 - plain.a1))), 1e-4)
+
     def test_efficiency_is_an_energy_fraction(self):
         """L=3 + depleted pump used to print 265% because of the old ratio."""
         pulse = PulseSHG(points=256, length=3.0, steps=120, kappa=1.0)
