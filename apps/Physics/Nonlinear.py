@@ -10,6 +10,7 @@ third is quadratic and only exists where the crystal lacks inversion symmetry.
 The mode selector swaps the model, the panel and the canvas; the solvers live in
 support/physics/nls.py, spm.py and shg.py.
 """
+import math
 import time
 
 import numpy as np
@@ -511,6 +512,19 @@ class EtaPlot(QWidget):
         self.etas = list(etas)
         self.update()
 
+    @staticmethod
+    def _nice_upper(value):
+        """Round an axis limit up to 1/2/5×10^n, so it rarely changes."""
+        if value <= 0.0:
+            return 1.0
+        exponent = math.floor(math.log10(value))
+        base = 10.0 ** exponent
+        fraction = value / base
+        for step in (1.0, 2.0, 5.0, 10.0):
+            if fraction <= step + 1e-12:
+                return step * base
+        return 10.0 * base
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
@@ -529,8 +543,8 @@ class EtaPlot(QWidget):
             painter.drawText(rect, Qt.AlignCenter, "η(z)  等待传播")
             painter.end()
             return
-        z_max = max(self.zs[-1], 1e-9)
-        eta_max = max(0.02, min(1.0, max(self.etas) * 1.1))
+        z_max = self._nice_upper(max(self.zs[-1], 1e-9))
+        eta_max = self._nice_upper(max(0.02, min(1.0, max(self.etas) * 1.1)))
 
         def sx(z):
             return plot.left() + plot.width() * min(max(z / z_max, 0.0), 1.0)
@@ -543,20 +557,7 @@ class EtaPlot(QWidget):
             y = sy(eta_max * fraction)
             painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
         painter.setPen(QPen(QColor(48, 112, 130), 1.8))
-        points = [QPointF(sx(z), sy(e)) for z, e in zip(self.zs, self.etas)]
-        segments = []
-        start = 0
-        gap_limit = max(0.05, 0.08 * z_max)
-        for i in range(1, len(self.zs)):
-            gap = self.zs[i] - self.zs[i - 1]
-            if gap <= 0.0 or gap > gap_limit:
-                if i - start >= 2:
-                    segments.append(points[start:i])
-                start = i
-        if len(points) - start >= 2:
-            segments.append(points[start:])
-        for segment in segments:
-            painter.drawPolyline(segment)
+        painter.drawPolyline([QPointF(sx(z), sy(e)) for z, e in zip(self.zs, self.etas)])
         painter.setPen(QColor(110, 110, 110))
         painter.drawText(QRectF(2, 1, 60, 12), Qt.AlignLeft, self.title)
         painter.drawText(QRectF(2, plot.top() + 2, 28, 12), Qt.AlignRight,
@@ -801,14 +802,22 @@ class OpticsCanvas(ArrayCanvas):
         self.eta_history = []
 
     def _record_eta(self, z, eta):
-        if self.z_history and abs(z - self.z_history[-1]) < 1e-12:
-            self.eta_history[-1] = float(eta)
-        else:
-            self.z_history.append(float(z))
-            self.eta_history.append(float(eta))
-        if len(self.z_history) > 800:
-            self.z_history = self.z_history[::2]
-            self.eta_history = self.eta_history[::2]
+        """Sample η(z) every 0.02 in z to keep the plot stable and light."""
+        z = float(z)
+        eta = float(eta)
+        if not self.z_history:
+            self.z_history.append(z)
+            self.eta_history.append(eta)
+            return
+        last_z = self.z_history[-1]
+        if abs(z - last_z) < 1e-12:
+            self.eta_history[-1] = eta
+        elif z < last_z:
+            self.z_history = [z]
+            self.eta_history = [eta]
+        elif z - last_z >= 0.02:
+            self.z_history.append(z)
+            self.eta_history.append(eta)
 
     def coupled_arrays(self):
         """CPU copy of both fields, for the NumPy fallback path only."""
