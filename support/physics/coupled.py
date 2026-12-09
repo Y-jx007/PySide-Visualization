@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Multi-field coupled NLSE: SHG and non-degenerate SFG in 2-D.
+"""Multi-field coupled NLSE: SHG, SFG, DFG and degenerate FWM in 2-D.
 
 SHG (fundamental A1, harmonic A2):
 
@@ -18,11 +18,18 @@ DFG (pump Ap at wp = ws + wi; signal As, idler Ai):
     dAs/dz = i Ds lap(As) + i kappa Ap Ai* e^{-i dk z}
     dAi/dz = i Di lap(Ai) + i kappa Ap As* e^{-i dk z}
 
-with dk = k3 - k1 - k2 for SFG and dk = kp - ks - ki for DFG.  The SFG
-coefficients have no 1/2: the 1/2 in SHG is the degenerate-pump symmetry
-factor.  Photon-flux normalization gives P1+P3, P2+P3 and
-w1 P1 + w2 P2 + w3 P3 as the conserved SFG quantities; DFG conserves
-Pp+Ps, Pp+Pi, Ps-Pi and wp Pp + ws Ps + wi Pi.
+FWM (degenerate, 2 wp = ws + wi, no SPM/XPM):
+
+    dAp/dz = +2 i kappa Ap* As Ai e^{+i dk z}
+    dAs/dz =   i kappa Ap^2 Ai* e^{-i dk z}
+    dAi/dz =   i kappa Ap^2 As* e^{-i dk z}
+
+with dk = k3 - k1 - k2 for SFG, dk = kp - ks - ki for DFG, and
+dk = ks + ki - 2 kp for FWM.  The SFG coefficients have no 1/2: the 1/2 in
+SHG is the degenerate-pump symmetry factor.  Photon-flux normalization gives
+P1+P3, P2+P3 and w1 P1 + w2 P2 + w3 P3 as the conserved SFG quantities; DFG
+conserves Pp+Ps, Pp+Pi, Ps-Pi and wp Pp + ws Ps + wi Pi; FWM conserves
+Pp+2Ps, Ps-Pi and wp Pp + ws Ps + wi Pi (with 2 wp = ws + wi).
 
 D = 1/(2k) is the paraxial diffraction coefficient.  The coupling is integrated
 with RK4 at the four stage times (the e^{+-i dk z} factors are evaluated at
@@ -170,6 +177,44 @@ class DFGCoupling(Coupling):
         out[self.ip] += 1j * self.kappa * a_s * a_i * inverse
         out[self.isig] += 1j * self.kappa * ap * ops.conj(a_i) * phase
         out[self.iidler] += 1j * self.kappa * ap * ops.conj(a_s) * phase
+
+
+class FWMCoupling(Coupling):
+    """Degenerate four-wave mixing: 2 wp = ws + wi (no SPM/XPM terms).
+
+        dAp/dz = +2 i kappa Ap* As Ai e^{+i dk z}
+        dAs/dz =   i kappa Ap^2 Ai* e^{-i dk z}
+        dAi/dz =   i kappa Ap^2 As* e^{-i dk z}
+
+    with dk = ks + ki - 2 kp.  Two pump photons are destroyed per event, one
+    signal and one idler photon are created:
+
+        Pp + 2 Ps = const,  Ps - Pi = const,
+        wp Pp + ws Ps + wi Pi = const.
+
+    The factor 2 and the conjugate in the pump equation are required by this
+    photon bookkeeping; they are not copied from SHG/SFG.  SPM/XPM are omitted
+    deliberately: this is the minimal degenerate FWM coupling, not a full
+    nonlinear Schrodinger model of a chi(3) medium.
+    """
+
+    def __init__(self, ip=0, isig=1, iidler=2, kappa=1.0, detune=0.0):
+        self.ip = int(ip)
+        self.isig = int(isig)
+        self.iidler = int(iidler)
+        self.indices = (self.ip, self.isig, self.iidler)
+        self.kappa = float(kappa)
+        self.detune = float(detune)
+
+    def accumulate(self, arrays, z, out, ops):
+        ap = arrays[self.ip]
+        a_s = arrays[self.isig]
+        a_i = arrays[self.iidler]
+        phase = cmath.exp(-1j * self.detune * z)
+        inverse = cmath.exp(1j * self.detune * z)
+        out[self.ip] += 2j * self.kappa * ops.conj(ap) * a_s * a_i * inverse
+        out[self.isig] += 1j * self.kappa * ap * ap * ops.conj(a_i) * phase
+        out[self.iidler] += 1j * self.kappa * ap * ap * ops.conj(a_s) * phase
 
 
 class CoupledNLSE:
@@ -403,5 +448,30 @@ def dfg_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
          Field(psi_s, k2, coef2, "signal"),
          Field(np.zeros_like(psi_p), k2, coef3, "idler")],
         [DFGCoupling(0, 1, 2, kappa=kappa, detune=detune)],
+        dz=dz,
+    )
+
+
+def fwm_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
+               coef1=0.5, coef2=0.5, coef3=0.5,
+               amplitude_pump=1.0, amplitude_signal=0.05,
+               width=1.6, gaussian=False):
+    """Degenerate FWM: pump + signal inputs, idler initially empty."""
+    x, k2 = grid(n, extent)
+    if gaussian:
+        X, Y = np.meshgrid(x, x, indexing="xy")
+        shape = np.exp(-(X ** 2 + Y ** 2) / (2.0 * width ** 2))
+        psi_p = amplitude_pump * shape
+        psi_s = amplitude_signal * shape
+    else:
+        psi_p = np.full((int(n), int(n)), complex(amplitude_pump))
+        psi_s = np.full((int(n), int(n)), complex(amplitude_signal))
+    psi_p = psi_p.astype(np.complex128)
+    psi_s = psi_s.astype(np.complex128)
+    return CoupledNLSE(
+        [Field(psi_p, k2, coef1, "pump"),
+         Field(psi_s, k2, coef2, "signal"),
+         Field(np.zeros_like(psi_p), k2, coef3, "idler")],
+        [FWMCoupling(0, 1, 2, kappa=kappa, detune=detune)],
         dz=dz,
     )
