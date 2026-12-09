@@ -85,12 +85,12 @@ class SFGMap:
             self._exit = np.abs(a4) ** 2 / _FWM_SEED ** 2
             return self.map
         if self.branch == "差频":
-            a1, a2, a3, history = propagate_dfg(
+            _, a2, a3, history = propagate_dfg(
                 self.delta_k, length=self.length, samples=self.samples,
                 kappa=self.kappa, seed3=self.seed2,
             )
         else:
-            a1, a2, a3, history = propagate_sfg(
+            _, a2, a3, history = propagate_sfg(
                 self.delta_k, length=self.length, samples=self.samples,
                 kappa=self.kappa, seed2=self.seed2,
             )
@@ -246,9 +246,6 @@ class PulseSHG:
         self.z = 0.0
         self.energy0 = float(np.sum(np.abs(self.a1) ** 2))
         self.history = [np.abs(self.a2) ** 2]
-
-    def _dispersion(self, beta):
-        return np.exp(-0.5j * beta * self.omega ** 2 * self.dz)
 
     def _linear_half(self, half):
         lin1 = np.exp(-0.5j * self.beta1 * self.omega ** 2 * half)

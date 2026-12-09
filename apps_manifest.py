@@ -7,7 +7,6 @@ the standard library.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 # Category display order.  Unknown categories are appended alphabetically.

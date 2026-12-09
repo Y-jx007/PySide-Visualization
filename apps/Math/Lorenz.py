@@ -2,8 +2,8 @@ import math
 import time
 
 from common.qt_base import (LabeledSlider, OrbitCamera, QColor, QComboBox, QDoubleSpinBox, QFormLayout,
-                            QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
-                            QMatrix4x4, QMessageBox, QOpenGLWidget, QPushButton, QSpinBox, QSplitter,
+                            QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+                            QMatrix4x4, QMessageBox, QOpenGLWidget, QPushButton, QSpinBox,
                             QTimer, QVBoxLayout, QWidget, Qt, SquareContainer, math, run_app,
                             setup_gl_format)
 from common.numpy_base import (np)

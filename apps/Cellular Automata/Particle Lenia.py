@@ -11,7 +11,7 @@ from PySide6.QtGui import QImage, QPen, QPolygonF
 from common.lab_window import LabWindow, SquareCanvas
 from common.qt_base import (
     LabeledSlider, QCheckBox, QColor, QComboBox, QFileDialog, QGroupBox, QHBoxLayout,
-    QLabel, QMainWindow, QMessageBox, QPainter, QPointF, QPushButton,
+    QLabel, QMessageBox, QPainter, QPointF, QPushButton,
     QRectF, QSizePolicy, QTimer, QVBoxLayout, QWidget, Qt, run_app,
 )
 from support.physics.particle_lenia import WORLD_HALF, ParticleLenia

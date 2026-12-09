@@ -20,8 +20,8 @@ from matplotlib import rcParams
 from common.mpl_canvas import MplCanvas
 
 from common.qt_base import (
-    QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QGroupBox,
-    QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea,
+    QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
+    QHBoxLayout, QLabel, QMessageBox, QPushButton,
     QSizePolicy, QTabWidget, QTimer, QVBoxLayout, QWidget, Qt, LabeledSlider, run_app,
 )
 from common.lab_window import LabWindow

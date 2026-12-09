@@ -5,10 +5,9 @@ from common.qt_base import (ColorButton, LabeledSlider, QCheckBox, QColor, QComb
 from common.numpy_base import (np)
 import json as _json
 import os as _os
-from PySide6.QtCore import QPointF, QRectF, QSize, Signal
-from PySide6.QtGui import QIcon, QImage, QPen
-from PySide6.QtWidgets import QDialog, QFrame, QScrollArea, QToolButton
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QPointF, QRectF, Signal
+from PySide6.QtGui import QImage, QPen
+from PySide6.QtWidgets import QFrame, QScrollArea
 
 SQ3 = math.sqrt(3.0)
 

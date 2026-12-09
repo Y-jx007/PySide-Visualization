@@ -14,7 +14,7 @@ import numpy as np
 from common.lab_window import LabWindow, SquareCanvas
 from common.qt_base import (
     QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-    QPainter, QColor, QPen, QFont, QPointF, QPushButton, QTimer, QThread, Signal,
+    QPainter, QColor, QPen, QFont, QPointF, QPushButton, QTimer, Signal,
     QVBoxLayout, QWidget, Qt, run_app, LabeledSlider,
 )
 

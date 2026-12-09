@@ -2,7 +2,7 @@ from common.field_canvas import ArrayCanvas
 from common.lab_window import LabWindow
 from common.numpy_base import (np)
 from common.qt_base import (ColorButton, FPSCounter, LabeledSlider, QCheckBox, QColor, QComboBox, QFormLayout,
-                            QGroupBox, QHBoxLayout, QLabel, QLineF, QMainWindow, QPen, QPushButton, QScrollArea,
+                            QGroupBox, QHBoxLayout, QLabel, QLineF, QPen, QPushButton, QScrollArea,
                             QSpinBox, QTimer, QVBoxLayout, QWidget, Qt, run_app)
 
 # ==================== 预设库 ====================

@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """MPM 2D: MLS-MPM materials on a clean white lab canvas."""
-import random
 import time
 
 import numpy as np
@@ -10,7 +9,7 @@ from PySide6.QtWidgets import QGridLayout
 from common.lab_window import LabWindow, SquareCanvas
 from common.qt_base import (
     LabeledSlider, QColor, QComboBox, QFileDialog, QGroupBox, QHBoxLayout,
-    QLabel, QMessageBox, QPainter, QPen, QPointF, QPushButton, QTimer, QVBoxLayout,
+    QLabel, QMessageBox, QPainter, QPen, QPushButton, QTimer, QVBoxLayout,
     QWidget, Qt, run_app,
 )
 from support.physics.mpm2d import (

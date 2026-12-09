@@ -20,12 +20,12 @@ from common.free_camera import FreeCamera
 from common.lab_window import LabWindow
 from common.shader_canvas import ShaderMeshCanvas
 from common.qt_base import (
-    QComboBox, QColor, QFont, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+    QComboBox, QColor, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
     QPainter, QPen, QPointF, QPolygonF, QPushButton, QRectF, QSizePolicy,
     QVBoxLayout, QWidget, LabeledSlider, Signal, Qt, run_app,
 )
 from support.math.knots import (
-    KnotError, braid_components, braid_curves, braid_permutation,
+    KnotError, braid_components, braid_curves,
     catalogue_names, conjugate, destabilize, determinant_from_jones,
     jones_from_braid, mirror_jones, r2_insert, r2_remove, r3_apply, resolve,
     stabilize, state_loops, state_paths, writhe_of,

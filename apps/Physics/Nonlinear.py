@@ -1270,11 +1270,11 @@ class OpticsCanvas(ArrayCanvas):
         reference = self._reference_numpy(total_field)
         if view.startswith("相位"):
             if view.endswith("A₃"):
-                field, intensity = a3, i3
+                field = a3
             elif view.endswith("A₂"):
-                field, intensity = a2, i2
+                field = a2
             else:
-                field, intensity = a1, i1
+                field = a1
             phase = np.angle(field)
             size = PHASE_LUT_SIZE
             index_map = ((phase / (2.0 * np.pi) * size).astype(np.int64) % size)
@@ -1377,11 +1377,11 @@ class OpticsCanvas(ArrayCanvas):
         reference = self._reference_numpy(total_field)
         if view.startswith("相位"):
             if view.endswith("泵浦"):
-                field, intensity = ap, ip
+                field = ap
             elif view.endswith("信号"):
-                field, intensity = a_s, isig
+                field = a_s
             else:
-                field, intensity = a_i, iid
+                field = a_i
             phase = np.angle(field)
             size = PHASE_LUT_SIZE
             index_map = ((phase / (2.0 * np.pi) * size).astype(np.int64) % size)
@@ -1480,11 +1480,11 @@ class OpticsCanvas(ArrayCanvas):
         reference = self._reference_numpy(total_field)
         if view.startswith("相位"):
             if view.endswith("泵浦"):
-                field, intensity = ap, ip
+                field = ap
             elif view.endswith("信号"):
-                field, intensity = a_s, isig
+                field = a_s
             else:
-                field, intensity = a_i, iid
+                field = a_i
             phase = np.angle(field)
             size = PHASE_LUT_SIZE
             index_map = ((phase / (2.0 * np.pi) * size).astype(np.int64) % size)

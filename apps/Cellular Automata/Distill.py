@@ -1,8 +1,6 @@
-import sys
 import os
 import glob
 import time
-from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
@@ -15,7 +13,7 @@ from PySide6.QtGui import *
 
 from common.paths import MODELS_DIR
 from common.qt_base import LabeledSlider, run_app
-from common.lab_window import LabWindow, SquareCanvas
+from common.lab_window import LabWindow
 from common.workers import StoppableThread
 
 UI_LAYOUT = "two_view"

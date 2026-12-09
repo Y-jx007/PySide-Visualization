@@ -7,7 +7,7 @@ from PySide6.QtCore import Signal
 from common.lab_window import LabWindow, SquareCanvas
 from common.qt_base import (
     LabeledSlider, QColor, QComboBox, QFileDialog, QGroupBox, QHBoxLayout,
-    QLabel, QMainWindow, QMessageBox, QPainter, QPen, QPointF, QPushButton,
+    QLabel, QMessageBox, QPainter, QPen, QPointF, QPushButton,
     QRectF, QSizePolicy, QTimer, QVBoxLayout, QWidget, Qt, run_app,
 )
 from support.physics.mass_spring import MassSpring

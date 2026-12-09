@@ -14,7 +14,7 @@ from common.qt_base import (
     QColor, QFont, QComboBox, QFormLayout, QFrame, QGroupBox,
     QHBoxLayout, QLabel, QMainWindow, QPainter, QPen, QPointF,
     QCheckBox, QPushButton, QScrollArea, QSizePolicy, QTimer, QVBoxLayout,
-    QWidget, Qt, QRect, LabeledSlider, run_app,
+    QWidget, Qt, LabeledSlider, run_app,
 )
 
 from support.physics.lienard_wiechert import Trajectory

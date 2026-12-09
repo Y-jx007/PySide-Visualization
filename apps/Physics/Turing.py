@@ -4,13 +4,12 @@ from common.reaction_diffusion import (
     SimulationBase, SimulationViewer,
     render_reaction_image, render_gray_image,
     create_equation_group, create_param_group,
-    create_init_group, create_control_group,
+    create_init_group,
 )
 
 ti.init(arch=ti.gpu, default_fp=ti.f32, offline_cache=False, advanced_optimization=True)
 
 # ---------- f–k 地图（200×200 参数，可缩放，点击选点） ----------
-from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter, QPen
 from PySide6.QtWidgets import QGroupBox

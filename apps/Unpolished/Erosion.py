@@ -2,7 +2,7 @@ from common.field_canvas import ArrayCanvas
 from common.numpy_base import (np)
 from common.paths import DATA_DIR
 from common.qt_base import (FPSCounter, QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMainWindow,
-                            QPushButton, QSlider, QTimer, QVBoxLayout, QWidget, Qt, LabeledSlider, os, run_app)
+                            QPushButton, QSlider, QTimer, QVBoxLayout, QWidget, Qt, LabeledSlider, run_app)
 
 from support.physics.soil_water import SoilWater
 
