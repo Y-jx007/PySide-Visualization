@@ -12,9 +12,17 @@ SFG (inputs A1, A2 at w1, w2; output A3 at w3 = w1 + w2):
     dA2/dz = i D2 lap(A2) + i kappa A3 A1* e^{-i dk z}
     dA3/dz = i D3 lap(A3) + i kappa A1 A2  e^{+i dk z}
 
-with dk = k3 - k1 - k2.  The SFG coefficients have no 1/2: the 1/2 in SHG
-is the degenerate-pump symmetry factor.  Photon-flux normalization gives
-P1+P3, P2+P3 and w1 P1 + w2 P2 + w3 P3 as the conserved quantities.
+DFG (pump Ap at wp = ws + wi; signal As, idler Ai):
+
+    dAp/dz = i Dp lap(Ap) + i kappa As Ai  e^{+i dk z}
+    dAs/dz = i Ds lap(As) + i kappa Ap Ai* e^{-i dk z}
+    dAi/dz = i Di lap(Ai) + i kappa Ap As* e^{-i dk z}
+
+with dk = k3 - k1 - k2 for SFG and dk = kp - ks - ki for DFG.  The SFG
+coefficients have no 1/2: the 1/2 in SHG is the degenerate-pump symmetry
+factor.  Photon-flux normalization gives P1+P3, P2+P3 and
+w1 P1 + w2 P2 + w3 P3 as the conserved SFG quantities; DFG conserves
+Pp+Ps, Pp+Pi, Ps-Pi and wp Pp + ws Ps + wi Pi.
 
 D = 1/(2k) is the paraxial diffraction coefficient.  The coupling is integrated
 with RK4 at the four stage times (the e^{+-i dk z} factors are evaluated at
@@ -126,6 +134,42 @@ class SFGCoupling(Coupling):
         out[self.i1] += 1j * self.kappa * a3 * ops.conj(a2) * phase
         out[self.i2] += 1j * self.kappa * a3 * ops.conj(a1) * phase
         out[self.i3] += 1j * self.kappa * a1 * a2 * inverse
+
+
+class DFGCoupling(Coupling):
+    """Difference-frequency generation, wp = ws + wi.
+
+        dAp/dz = i Dp lap(Ap) + i kappa As Ai  e^{+i dk z}
+        dAs/dz = i Ds lap(As) + i kappa Ap Ai* e^{-i dk z}
+        dAi/dz = i Di lap(Ai) + i kappa Ap As* e^{-i dk z}
+
+    with dk = kp - ks - ki.  One pump photon becomes one signal plus one
+    idler photon, so the conserved combinations are
+
+        Pp + Ps,  Pp + Pi,  Ps - Pi,
+        wp Pp + ws Ps + wi Pi.
+
+    Pp + Ps is conserved because the pump loses exactly what the signal gains;
+    Ps + Pi is not conserved (both grow together).
+    """
+
+    def __init__(self, ip=0, isig=1, iidler=2, kappa=1.0, detune=0.0):
+        self.ip = int(ip)
+        self.isig = int(isig)
+        self.iidler = int(iidler)
+        self.indices = (self.ip, self.isig, self.iidler)
+        self.kappa = float(kappa)
+        self.detune = float(detune)
+
+    def accumulate(self, arrays, z, out, ops):
+        ap = arrays[self.ip]
+        a_s = arrays[self.isig]
+        a_i = arrays[self.iidler]
+        phase = cmath.exp(-1j * self.detune * z)
+        inverse = cmath.exp(1j * self.detune * z)
+        out[self.ip] += 1j * self.kappa * a_s * a_i * inverse
+        out[self.isig] += 1j * self.kappa * ap * ops.conj(a_i) * phase
+        out[self.iidler] += 1j * self.kappa * ap * ops.conj(a_s) * phase
 
 
 class CoupledNLSE:
@@ -296,11 +340,7 @@ class CoupledNLSE:
 def shg_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
                coef1=0.5, coef2=0.25, amplitude1=1.0, width=1.6,
                gaussian=False):
-    """Convenience builder: fundamental (optionally Gaussian) + empty harmonic.
-
-    Defaults give k1 = 1, k2 = 2 in the dimensionless units of `coupled.grid`,
-    so the harmonic diffracts half as fast as the fundamental.
-    """
+    """Convenience builder: fundamental (optionally Gaussian) + empty harmonic."""
     x, k2 = grid(n, extent)
     if gaussian:
         X, Y = np.meshgrid(x, x, indexing="xy")
@@ -330,11 +370,38 @@ def sfg_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
     else:
         psi1 = np.full((int(n), int(n)), complex(amplitude1))
         psi2 = np.full((int(n), int(n)), complex(amplitude2))
+    psi1 = psi1.astype(np.complex128)
+    psi2 = psi2.astype(np.complex128)
     psi3 = np.zeros_like(psi1)
     return CoupledNLSE(
-        [Field(psi1.astype(np.complex128), k2, coef1, "A1"),
-         Field(psi2.astype(np.complex128), k2, coef2, "A2"),
-         Field(psi3.astype(np.complex128), k2, coef3, "A3")],
+        [Field(psi1, k2, coef1, "A1"),
+         Field(psi2, k2, coef2, "A2"),
+         Field(psi3, k2, coef3, "A3")],
         [SFGCoupling(0, 1, 2, kappa=kappa, detune=detune)],
+        dz=dz,
+    )
+
+
+def dfg_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
+               coef1=0.5, coef2=0.5, coef3=0.5,
+               amplitude_pump=1.0, amplitude_signal=0.05,
+               width=1.6, gaussian=False):
+    """Pump + signal inputs and an initially empty idler for DFG."""
+    x, k2 = grid(n, extent)
+    if gaussian:
+        X, Y = np.meshgrid(x, x, indexing="xy")
+        shape = np.exp(-(X ** 2 + Y ** 2) / (2.0 * width ** 2))
+        psi_p = amplitude_pump * shape
+        psi_s = amplitude_signal * shape
+    else:
+        psi_p = np.full((int(n), int(n)), complex(amplitude_pump))
+        psi_s = np.full((int(n), int(n)), complex(amplitude_signal))
+    psi_p = psi_p.astype(np.complex128)
+    psi_s = psi_s.astype(np.complex128)
+    return CoupledNLSE(
+        [Field(psi_p, k2, coef1, "pump"),
+         Field(psi_s, k2, coef2, "signal"),
+         Field(np.zeros_like(psi_p), k2, coef3, "idler")],
+        [DFGCoupling(0, 1, 2, kappa=kappa, detune=detune)],
         dz=dz,
     )

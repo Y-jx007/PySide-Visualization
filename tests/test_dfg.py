@@ -1,0 +1,108 @@
+# -*- coding: utf-8 -*-
+"""DFG validation: undepleted-pump limit, Manley-Rowe, linear limit."""
+import os
+import sys
+import unittest
+
+import numpy as np
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from support.physics.coupled import dfg_system  # noqa: E402
+
+
+class TestDFGAnalytic(unittest.TestCase):
+    def test_undepleted_pump_gives_cosh_sinh(self):
+        kappa, pump, signal, length = 1.0, 1.0, 0.02, 1.0
+        sim = dfg_system(n=8, extent=8.0, kappa=kappa, detune=0.0, dz=0.002,
+                         coef1=0.0, coef2=0.0, coef3=0.0,
+                         amplitude_pump=pump, amplitude_signal=signal)
+        sim.step(int(round(length / 0.002)))
+        g = kappa * pump
+        expected_s = signal * np.cosh(g * length)
+        expected_i = 1j * signal * np.sinh(g * length)
+        self.assertLess(float(np.max(np.abs(sim.to_numpy(1) - expected_s))),
+                        5e-4)
+        self.assertLess(float(np.max(np.abs(sim.to_numpy(2) - expected_i))),
+                        5e-4)
+        # Pump depletion is second order in the small signal.
+        self.assertLess(abs(float(np.max(np.abs(sim.to_numpy(0)))) - pump),
+                        5e-4)
+
+    def test_rk4_error_falls_with_dz(self):
+        def run(dz):
+            sim = dfg_system(n=8, extent=8.0, kappa=1.0, detune=0.0, dz=dz,
+                             coef1=0.0, coef2=0.0, coef3=0.0,
+                             amplitude_pump=1.0, amplitude_signal=0.02)
+            sim.step(int(round(1.0 / dz)))
+            return sim
+
+        ref = run(0.0005)
+        expected = (float(np.max(np.abs(ref.to_numpy(0) - 1.0))),
+                    float(np.max(np.abs(ref.to_numpy(1)))),
+                    float(np.max(np.abs(ref.to_numpy(2)))))
+        errors = []
+        for dz in (0.02, 0.01, 0.005):
+            sim = run(dz)
+            errors.append(max(
+                float(np.max(np.abs(sim.to_numpy(0) - ref.to_numpy(0)))),
+                float(np.max(np.abs(sim.to_numpy(1) - ref.to_numpy(1)))),
+                float(np.max(np.abs(sim.to_numpy(2) - ref.to_numpy(2)))),
+            ))
+        self.assertGreater(expected[2], 0.0)
+        self.assertGreater(errors[0] / errors[1], 8.0)
+        self.assertGreater(errors[1] / errors[2], 8.0)
+
+
+class TestDFGConservation(unittest.TestCase):
+    def test_manley_rowe_and_energy_are_conserved(self):
+        sim = dfg_system(n=64, extent=16.0, kappa=1.0, detune=2.0, dz=0.005,
+                         width=2.0, gaussian=True,
+                         amplitude_pump=0.9, amplitude_signal=0.2)
+        q_ps = sim.total((1.0, 1.0, 0.0))
+        q_pi = sim.total((1.0, 0.0, 1.0))
+        q_si = sim.total((0.0, 1.0, -1.0))
+        energy = sim.total((2.0, 1.0, 1.0))
+        sim.step(100)
+        self.assertLess(abs(sim.total((1.0, 1.0, 0.0)) - q_ps) / q_ps, 1e-9)
+        self.assertLess(abs(sim.total((1.0, 0.0, 1.0)) - q_pi) / q_pi, 1e-9)
+        self.assertLess(abs(sim.total((0.0, 1.0, -1.0)) - q_si) / q_si, 1e-9)
+        self.assertLess(abs(sim.total((2.0, 1.0, 1.0)) - energy) / energy,
+                        1e-9)
+
+    def test_zero_coupling_is_linear_and_idler_stays_zero(self):
+        sim = dfg_system(n=64, extent=16.0, kappa=0.0, detune=0.0, dz=0.005,
+                         width=2.0, gaussian=True,
+                         amplitude_pump=0.9, amplitude_signal=0.2)
+        initial_p = sim.to_numpy(0).copy()
+        initial_s = sim.to_numpy(1).copy()
+        k2 = sim.fields[0].k2
+        sim.step(100)                       # z = 0.5
+        exact_p = np.fft.ifft2(np.fft.fft2(initial_p) * np.exp(-0.5j * k2 * 0.5))
+        exact_s = np.fft.ifft2(np.fft.fft2(initial_s) * np.exp(-0.5j * k2 * 0.5))
+        self.assertLess(float(np.max(np.abs(sim.to_numpy(0) - exact_p))), 1e-12)
+        self.assertLess(float(np.max(np.abs(sim.to_numpy(1) - exact_s))), 1e-12)
+        self.assertEqual(float(np.max(np.abs(sim.to_numpy(2)))), 0.0)
+
+
+class TestDFGBackend(unittest.TestCase):
+    def test_numpy_and_torch_match_three_fields(self):
+        try:
+            import torch  # noqa: F401
+        except ImportError:
+            self.skipTest("torch not installed")
+        cpu = dfg_system(n=64, extent=16.0, kappa=1.0, detune=2.0, dz=0.005,
+                         width=2.0, gaussian=True,
+                         amplitude_pump=0.9, amplitude_signal=0.2)
+        gpu = dfg_system(n=64, extent=16.0, kappa=1.0, detune=2.0, dz=0.005,
+                         width=2.0, gaussian=True,
+                         amplitude_pump=0.9, amplitude_signal=0.2)
+        gpu.enable_torch(device="cpu")
+        gpu.warm_torch()
+        cpu.step(50)
+        gpu.step(50)
+        for index in range(3):
+            diff = float(np.max(np.abs(gpu.to_numpy(index) - cpu.to_numpy(index))))
+            self.assertLess(diff, 1e-11)
