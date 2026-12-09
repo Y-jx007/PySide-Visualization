@@ -29,20 +29,21 @@ from support.physics.nls import MODELS, NLSE, PALETTE, PRESETS, palette_lut
 from support.physics.mixing import PulseSHG, SFGMap, cascaded_phase_shift
 from support.physics.beam2d import CascadedBeam, TwinBeamField
 from support.physics.coupled import (
-    CoupledNLSE, DFGCoupling, Field, SFGCoupling, SHGCoupling, grid,
+    CoupledNLSE, DFGCoupling, Field, FWMCoupling, SFGCoupling, SHGCoupling, grid,
 )
 from support.physics.quantum import photon_difference_variance, shot_noise_variance
 from support.physics.shg import SHGMap, beam_lut
 from support.physics.spm import TemporalNLSE
 
 MODES = ("空间孤子", "时间孤子", "调频")
-SPACE_PROCESSES = ("单场", "双场倍频", "三场和频", "三场差频")
+SPACE_PROCESSES = ("单场", "双场倍频", "三场和频", "三场差频", "四波混频")
 SINGLE_VIEWS = ("场", "动量谱")
 COUPLED_VIEWS = ("基频", "倍频", "总强度", "相位 A₁", "相位 A₂")
 SFG_VIEWS = ("A₁ 强度", "A₂ 强度", "A₃ 强度", "总强度",
              "相位 A₁", "相位 A₂", "相位 A₃")
 DFG_VIEWS = ("泵浦", "信号", "闲频", "总强度",
              "相位 泵浦", "相位 信号", "相位 闲频")
+FWM_VIEWS = DFG_VIEWS
 PHASE_LUT_SIZE = 720
 PHASE_GAIN = 1.5           # Oklab 相位色按 |A|/max 调制，和 Schrödinger 一致
 
@@ -98,6 +99,16 @@ SPACE_HTML = (
     '<div style="font-size:10px; color:#4a4a4a; margin-top:2px;">'
     "纯 Kerr：F=I；立方-五次：F=I(1−κI)，κI&gt;1 后转自散焦；"
     "光学晶格：V=−V₀[cos²(πx/a)+cos²(πy/a)]。</div>"
+)
+
+SPACE_FWM_HTML = (
+    '<div style="font-size:12px; color:#1b1b1b;">∂Aₚ/∂z = iDₚ∇²Aₚ + 2iκAₚ*AₛAᵢ&thinsp;e<sup>+iΔkz</sup></div>'
+    '<div style="font-size:12px; color:#1b1b1b;">∂Aₛ/∂z = iDₛ∇²Aₛ + iκAₚ²Aᵢ*&thinsp;e<sup>−iΔkz</sup></div>'
+    '<div style="font-size:12px; color:#1b1b1b;">∂Aᵢ/∂z = iDᵢ∇²Aᵢ + iκAₚ²Aₛ*&thinsp;e<sup>−iΔkz</sup></div>'
+    '<div style="font-size:10px; color:#4a4a4a; margin-top:4px;">'
+    "简并 FWM：2ωₚ=ωₛ+ωᵢ，Δk=kₛ+kᵢ−2kₚ；暂不含 SPM/XPM。</div>"
+    '<div style="font-size:10px; color:#4a4a4a; margin-top:2px;">'
+    "η = Pᵢ/Pₚ(0)；守恒：Pₚ+2Pₛ、Pₛ−Pᵢ。</div>"
 )
 
 SPACE_DFG_HTML = (
@@ -712,6 +723,12 @@ class OpticsCanvas(ArrayCanvas):
         self.dfg_q_si0 = 0.0
         self._dfg_fields = None
         self._dfg_metrics = None
+        self.fwm_coupled = None
+        self.fwm_p0 = 0.0
+        self.fwm_q_p2s0 = 0.0
+        self.fwm_q_si0 = 0.0
+        self._fwm_fields = None
+        self._fwm_metrics = None
         self.z_history = []
         self.eta_history = []
         self._coupled_lut = None
@@ -910,6 +927,66 @@ class OpticsCanvas(ArrayCanvas):
             return None
         return self._dfg_metrics
 
+    def reset_fwm(self, amplitude_pump, amplitude_signal, kappa, detune):
+        """Degenerate FWM: pump/signal Gaussian inputs, empty idler."""
+        X, Y = self.space.X, self.space.Y
+        psi_p = (float(amplitude_pump)
+                 * np.exp(-(X ** 2 + Y ** 2) / (2.0 * 2.0 ** 2)))
+        psi_s = (float(amplitude_signal)
+                 * np.exp(-(X ** 2 + Y ** 2) / (2.0 * 1.8 ** 2)))
+        psi_p = psi_p.astype(np.complex128)
+        psi_s = psi_s.astype(np.complex128)
+        if self.fwm_coupled is None:
+            _, k2 = grid(self.space.n, self.space.extent)
+            self.fwm_coupled = CoupledNLSE(
+                [Field(psi_p, k2, 0.5, "pump"),
+                 Field(psi_s, k2, 0.5, "signal"),
+                 Field(np.zeros_like(psi_p), k2, 0.5, "idler")],
+                [FWMCoupling(0, 1, 2, kappa=kappa, detune=detune)],
+                dz=0.01,
+            )
+            if self.torch_ok:
+                try:
+                    if self.fwm_coupled.enable_torch():
+                        self.fwm_coupled.warm_torch()
+                except Exception:
+                    pass
+        else:
+            sim = self.fwm_coupled
+            sim.couplings[0].kappa = float(kappa)
+            sim.couplings[0].detune = float(detune)
+            sim.fields[0].psi = sim.ops.from_numpy(psi_p)
+            sim.fields[1].psi = sim.ops.from_numpy(psi_s)
+            sim.fields[2].psi = sim.ops.zeros_like(sim.fields[0].psi)
+            sim.z = 0.0
+            sim.steps = 0
+        self.fwm_p0 = float(self.fwm_coupled.power(0))
+        self.fwm_q_p2s0 = self.fwm_coupled.total((1.0, 2.0, 0.0))
+        self.fwm_q_si0 = self.fwm_coupled.total((0.0, 1.0, -1.0))
+        self._fwm_fields = None
+        self._fwm_metrics = None
+        self.z_history = []
+        self.eta_history = []
+
+    def set_fwm_params(self, kappa, detune):
+        if self.fwm_coupled is not None:
+            self.fwm_coupled.couplings[0].kappa = float(kappa)
+            self.fwm_coupled.couplings[0].detune = float(detune)
+
+    def fwm_arrays(self):
+        if self._fwm_fields is None and self.fwm_coupled is not None:
+            self._fwm_fields = (self.fwm_coupled.to_numpy(0),
+                                self.fwm_coupled.to_numpy(1),
+                                self.fwm_coupled.to_numpy(2))
+        return self._fwm_fields
+
+    def fwm_metrics(self):
+        if self.fwm_coupled is None or self._fwm_metrics is None:
+            return None
+        if self._fwm_metrics[-1] != self.fwm_coupled.z:
+            return None
+        return self._fwm_metrics
+
     def coupled_metrics(self):
         """(eta, MR drift, w1, w2, z) from the last rendered frame, if fresh."""
         if self.coupled is None or self._coupled_metrics is None:
@@ -919,7 +996,7 @@ class OpticsCanvas(ArrayCanvas):
         return self._coupled_metrics
 
     def _r2_on(self, ref):
-        sim = self.coupled or self.sfg_coupled or self.dfg_coupled
+        sim = self.coupled or self.sfg_coupled or self.dfg_coupled or self.fwm_coupled
         torch = sim._torch
         key = (tuple(ref.shape), ref.device)
         if self._r2_torch is None or self._r2_key != key:
@@ -931,14 +1008,14 @@ class OpticsCanvas(ArrayCanvas):
         return self._r2_torch
 
     def _reference_torch(self, field):
-        sim = self.coupled or self.sfg_coupled or self.dfg_coupled
+        sim = self.coupled or self.sfg_coupled or self.dfg_coupled or self.fwm_coupled
         torch = sim._torch
         sample = field[::4, ::4].flatten()
         k = max(1, min(sample.numel(), int(0.995 * (sample.numel() - 1)) + 1))
         return float(torch.kthvalue(sample, k).values)
 
     def _palette_image_torch(self, field, palette=PALETTE, reference=None):
-        sim = self.coupled or self.sfg_coupled or self.dfg_coupled
+        sim = self.coupled or self.sfg_coupled or self.dfg_coupled or self.fwm_coupled
         torch = sim._torch
         key = (field.device, palette)
         if self._coupled_lut is None or self._coupled_lut_key != key:
@@ -964,7 +1041,7 @@ class OpticsCanvas(ArrayCanvas):
         return self._coupled_lut[index].cpu().numpy()
 
     def _phase_image_torch(self, field, intensity):
-        sim = self.coupled or self.sfg_coupled or self.dfg_coupled
+        sim = self.coupled or self.sfg_coupled or self.dfg_coupled or self.fwm_coupled
         torch = sim._torch
         key = field.device
         if self._phase_lut_torch is None or self._phase_lut_key != key:
@@ -1292,6 +1369,109 @@ class OpticsCanvas(ArrayCanvas):
         else:
             self._render_dfg_numpy(sim)
 
+    def _render_fwm_torch(self, sim):
+        torch = sim._torch
+        pp, ps, pi = (sim.fields[0].psi, sim.fields[1].psi,
+                      sim.fields[2].psi)
+        ip, isig, iid = pp.abs() ** 2, ps.abs() ** 2, pi.abs() ** 2
+        p_p = float(ip.sum().item())
+        p_s = float(isig.sum().item())
+        p_i = float(iid.sum().item())
+        eta = p_i / self.fwm_p0 if self.fwm_p0 > 0.0 else 0.0
+        q_p2s, q_si = p_p + 2.0 * p_s, p_s - p_i
+        mr = max(
+            abs(q_p2s - self.fwm_q_p2s0) / abs(self.fwm_q_p2s0)
+            if self.fwm_q_p2s0 else 0.0,
+            abs(q_si - self.fwm_q_si0) / abs(self.fwm_q_si0)
+            if self.fwm_q_si0 else 0.0,
+        )
+        r2 = self._r2_on(pp)
+        w_p = float(torch.sqrt((ip * r2).sum() / p_p).item()) if p_p > 0 else 0.0
+        w_s = float(torch.sqrt((isig * r2).sum() / p_s).item()) if p_s > 0 else 0.0
+        w_i = float(torch.sqrt((iid * r2).sum() / p_i).item()) if p_i > 0 else 0.0
+        self._fwm_metrics = (eta, mr, w_p, w_s, w_i, sim.z)
+        self._fwm_fields = None
+        self._record_eta(sim.z, eta)
+        view = self.space_view
+        total_field = ip + isig + iid
+        reference = self._reference_torch(total_field)
+        if view.startswith("相位"):
+            if view.endswith("泵浦"):
+                field, intensity = pp, ip
+            elif view.endswith("信号"):
+                field, intensity = ps, isig
+            else:
+                field, intensity = pi, iid
+            image = self._phase_image_torch(field, intensity)
+        elif view == "信号":
+            image = self._palette_image_torch(isig, PALETTE, reference)
+        elif view == "闲频":
+            image = self._palette_image_torch(iid, PALETTE, reference)
+        elif view == "总强度":
+            image = self._palette_image_torch(total_field, PALETTE, reference)
+        else:
+            image = self._palette_image_torch(ip, PALETTE, reference)
+        self.set_array(np.ascontiguousarray(image))
+
+    def _render_fwm_numpy(self, sim):
+        ap, a_s, a_i = sim.to_numpy(0), sim.to_numpy(1), sim.to_numpy(2)
+        self._fwm_fields = (ap, a_s, a_i)
+        ip, isig, iid = np.abs(ap) ** 2, np.abs(a_s) ** 2, np.abs(a_i) ** 2
+        p_p = float(ip.sum())
+        p_s = float(isig.sum())
+        p_i = float(iid.sum())
+        eta = p_i / self.fwm_p0 if self.fwm_p0 > 0.0 else 0.0
+        q_p2s, q_si = p_p + 2.0 * p_s, p_s - p_i
+        mr = max(
+            abs(q_p2s - self.fwm_q_p2s0) / abs(self.fwm_q_p2s0)
+            if self.fwm_q_p2s0 else 0.0,
+            abs(q_si - self.fwm_q_si0) / abs(self.fwm_q_si0)
+            if self.fwm_q_si0 else 0.0,
+        )
+        r2 = self.space.X ** 2 + self.space.Y ** 2
+        w_p = float(np.sqrt(np.sum(ip * r2) / p_p)) if p_p > 0 else 0.0
+        w_s = float(np.sqrt(np.sum(isig * r2) / p_s)) if p_s > 0 else 0.0
+        w_i = float(np.sqrt(np.sum(iid * r2) / p_i)) if p_i > 0 else 0.0
+        self._fwm_metrics = (eta, mr, w_p, w_s, w_i, sim.z)
+        self._record_eta(sim.z, eta)
+        view = self.space_view
+        total_field = ip + isig + iid
+        reference = self._reference_numpy(total_field)
+        if view.startswith("相位"):
+            if view.endswith("泵浦"):
+                field, intensity = ap, ip
+            elif view.endswith("信号"):
+                field, intensity = a_s, isig
+            else:
+                field, intensity = a_i, iid
+            phase = np.angle(field)
+            size = PHASE_LUT_SIZE
+            index_map = ((phase / (2.0 * np.pi) * size).astype(np.int64) % size)
+            rgb = phase_lut()[index_map].astype(np.float32)
+            mag = np.abs(field)
+            mag = mag / max(float(mag.max()), 1e-12)
+            gate = np.clip((mag - 0.005) / 0.030, 0.0, 1.0)
+            scale = (mag * PHASE_GAIN * gate)[..., None]
+            image = np.clip(rgb * scale, 0.0, 255.0).astype(np.uint8)
+        elif view == "信号":
+            image = self._palette_image_numpy(isig, PALETTE, reference)
+        elif view == "闲频":
+            image = self._palette_image_numpy(iid, PALETTE, reference)
+        elif view == "总强度":
+            image = self._palette_image_numpy(total_field, PALETTE, reference)
+        else:
+            image = self._palette_image_numpy(ip, PALETTE, reference)
+        self.set_array(np.ascontiguousarray(image))
+
+    def _render_fwm(self):
+        sim = self.fwm_coupled
+        if sim is None:
+            return
+        if sim.backend == "torch":
+            self._render_fwm_torch(sim)
+        else:
+            self._render_fwm_numpy(sim)
+
     def render_frame(self):
         if self.mode == "时间孤子":
             self.set_array(self.time.render_waterfall())
@@ -1336,6 +1516,8 @@ class OpticsCanvas(ArrayCanvas):
                 return
             model = self.doubling if self.process == "倍频" else self.sfg
             self.set_array(np.ascontiguousarray(np.flipud(model.render())))
+        elif self.space_process.startswith("四波"):
+            self._render_fwm()
         elif self.space_process.startswith("三场差频"):
             self._render_dfg()
         elif self.space_process.startswith("三场"):
@@ -1370,7 +1552,8 @@ class OpticsCanvas(ArrayCanvas):
         painter.setFont(font)
         phase_view = (self.mode == "空间孤子"
                       and (self.space_process.startswith("双场")
-                           or self.space_process.startswith("三场"))
+                           or self.space_process.startswith("三场")
+                           or self.space_process.startswith("四波"))
                       and self.space_view.startswith("相位"))
         painter.setPen(QColor(215, 215, 215) if phase_view else QColor(120, 120, 120))
         rect = self.rect()
@@ -1415,6 +1598,14 @@ class OpticsCanvas(ArrayCanvas):
                     )
                     self.dfg_coupled.add_seed(0, envelope)
                     self.dfg_coupled.add_seed(1, 0.25 * envelope)
+                elif (self.space_process.startswith("四波")
+                      and self.fwm_coupled is not None):
+                    envelope = self.window.amplitude() * np.exp(
+                        -((self.space.X - x) ** 2 + (self.space.Y - y) ** 2)
+                        / (2.0 * 1.6 ** 2)
+                    )
+                    self.fwm_coupled.add_seed(0, envelope)
+                    self.fwm_coupled.add_seed(1, 0.25 * envelope)
                 else:
                     self.space.add_seed(x, y, self.window.amplitude())
                 self.render_frame()
@@ -1949,9 +2140,12 @@ class MainWindow(LabWindow):
         self._pending_reset = None
         is_sfg = name.endswith("和频")
         is_dfg = name.endswith("差频")
-        coupled = is_sfg or is_dfg or name.startswith("双场")
+        is_fwm = name.startswith("四波")
+        coupled = is_sfg or is_dfg or is_fwm or name.startswith("双场")
         self.canvas.space_process = name
-        if is_dfg:
+        if is_fwm:
+            self.space_label.setText(SPACE_FWM_HTML)
+        elif is_dfg:
             self.space_label.setText(SPACE_DFG_HTML)
         elif is_sfg:
             self.space_label.setText(SPACE_SFG_HTML)
@@ -1960,7 +2154,9 @@ class MainWindow(LabWindow):
         else:
             self.space_label.setText(SPACE_HTML)
         self.space_label.setToolTip(TIPS["空间孤子"])
-        if is_dfg:
+        if is_fwm:
+            views = FWM_VIEWS
+        elif is_dfg:
             views = DFG_VIEWS
         elif is_sfg:
             views = SFG_VIEWS
@@ -1974,7 +2170,13 @@ class MainWindow(LabWindow):
         self.view_combo.setCurrentIndex(0)
         self.view_combo.blockSignals(False)
         self.canvas.space_view = views[0]
-        if is_dfg:
+        if is_fwm:
+            self.view_combo.setToolTip(
+                "简并四波混频：2ωₚ=ωₛ+ωᵢ，泵浦/信号高斯输入，闲频从零开始；"
+                "总强度 = Iₚ+Iₛ+Iᵢ；强度色标按总强度；η = Pᵢ/Pₚ(0)。"
+                "不含 SPM/XPM；相位对 |A|/max<0.5% 遮罩。"
+            )
+        elif is_dfg:
             self.view_combo.setToolTip(
                 "三场差频：泵浦/信号两束高斯输入，闲频从零开始；"
                 "总强度 = Iₚ+Iₛ+Iᵢ；强度色标按总强度；η = Pᵢ/Pₚ(0)。"
@@ -2001,7 +2203,11 @@ class MainWindow(LabWindow):
         )
         self.micro_box.setVisible(not coupled)
         self.coupled_box.setVisible(coupled)
-        if is_dfg:
+        if is_fwm:
+            self.coupled_box.setTitle("四波混频")
+            self.sfg_diffraction_note.setText(
+                "Dₚ = 0.50   Dₛ = 0.50   Dᵢ = 0.50")
+        elif is_dfg:
             self.coupled_box.setTitle("三场差频")
             self.sfg_diffraction_note.setText(
                 "Dₚ = 0.50   Dₛ = 0.50   Dᵢ = 0.50")
@@ -2012,10 +2218,10 @@ class MainWindow(LabWindow):
         else:
             self.coupled_box.setTitle("双场倍频")
         self.sfg_amp2_slider.setVisible(is_sfg)
-        self.dfg_signal_slider.setVisible(is_dfg)
-        self.sfg_diffraction_note.setVisible(is_sfg or is_dfg)
-        self.preset_combo.setVisible(not (is_sfg or is_dfg))
-        self.noise_slider.setVisible(not (is_sfg or is_dfg))
+        self.dfg_signal_slider.setVisible(is_dfg or is_fwm)
+        self.sfg_diffraction_note.setVisible(is_sfg or is_dfg or is_fwm)
+        self.preset_combo.setVisible(not (is_sfg or is_dfg or is_fwm))
+        self.noise_slider.setVisible(not (is_sfg or is_dfg or is_fwm))
         self.lattice_box.setVisible(not coupled)
         self.lattice_depth_slider.setEnabled(
             (not coupled) and self.lattice_check.isChecked())
@@ -2037,8 +2243,11 @@ class MainWindow(LabWindow):
 
     def on_coupled_params(self, _value=None):
         """Δk/κ 实时写入耦合项，不重置场，也不打断传播。"""
-        if (self.canvas.space_process.startswith("三场差频")
-                and self.canvas.dfg_coupled is not None):
+        if (self.canvas.space_process.startswith("四波")
+                and self.canvas.fwm_coupled is not None):
+            self.canvas.set_fwm_params(self.coupling_kappa(), self.delta_k())
+        elif (self.canvas.space_process.startswith("三场差频")
+              and self.canvas.dfg_coupled is not None):
             self.canvas.set_dfg_params(self.coupling_kappa(), self.delta_k())
         elif (self.canvas.space_process.startswith("三场和频")
               and self.canvas.sfg_coupled is not None):
@@ -2055,7 +2264,8 @@ class MainWindow(LabWindow):
     def _update_phase_strip(self):
         visible = (self.mode == "空间孤子"
                    and (self.canvas.space_process.startswith("双场")
-                        or self.canvas.space_process.startswith("三场"))
+                        or self.canvas.space_process.startswith("三场")
+                        or self.canvas.space_process.startswith("四波"))
                    and self.canvas.space_view.startswith("相位"))
         self.phase_strip.setVisible(visible)
 
@@ -2111,7 +2321,12 @@ class MainWindow(LabWindow):
     # ---------- 重置 / 刷新 ----------
     def reset_space(self):
         name = self.space_process_combo.currentText()
-        if name.endswith("差频"):
+        if name.startswith("四波"):
+            self.canvas.reset_fwm(
+                self.amplitude(), self.dfg_signal_slider.value() / 100.0,
+                self.coupling_kappa(), self.delta_k(),
+            )
+        elif name.endswith("差频"):
             self.canvas.reset_dfg(
                 self.amplitude(), self.dfg_signal_slider.value() / 100.0,
                 self.coupling_kappa(), self.delta_k(),
@@ -2225,7 +2440,11 @@ class MainWindow(LabWindow):
         if self.paused or self._slider_drag or self.mode == "调频":
             return
         if self.mode == "空间孤子":
-            if self.space_process_combo.currentText().startswith("三场差频"):
+            if self.space_process_combo.currentText().startswith("四波"):
+                if self.canvas.fwm_coupled is None:
+                    self.reset_space()
+                self.canvas.fwm_coupled.step(self.steps_slider.value())
+            elif self.space_process_combo.currentText().startswith("三场差频"):
                 if self.canvas.dfg_coupled is None:
                     self.reset_space()
                 self.canvas.dfg_coupled.step(self.steps_slider.value())
@@ -2260,6 +2479,47 @@ class MainWindow(LabWindow):
 
     def update_readout(self):
         if self.mode == "空间孤子":
+            if self.canvas.space_process.startswith("四波"):
+                sim = self.canvas.fwm_coupled
+                if sim is None:
+                    self.readout_label.setText("四波混频 · 初始化中")
+                    return
+                metrics = self.canvas.fwm_metrics()
+                if metrics is not None:
+                    eta, mr, wp, ws, wi, z = metrics
+                else:
+                    ap, a_s, a_i = self.canvas.fwm_arrays()
+                    pp = float(np.sum(np.abs(ap) ** 2))
+                    ps = float(np.sum(np.abs(a_s) ** 2))
+                    pi = float(np.sum(np.abs(a_i) ** 2))
+                    eta = pi / self.canvas.fwm_p0 \
+                        if self.canvas.fwm_p0 > 0.0 else 0.0
+                    mr = max(
+                        abs((pp + 2.0 * ps) - self.canvas.fwm_q_p2s0)
+                        / abs(self.canvas.fwm_q_p2s0)
+                        if self.canvas.fwm_q_p2s0 else 0.0,
+                        abs((ps - pi) - self.canvas.fwm_q_si0)
+                        / abs(self.canvas.fwm_q_si0)
+                        if self.canvas.fwm_q_si0 else 0.0,
+                    )
+                    wp = self._beam_width(np.abs(ap) ** 2)
+                    ws = self._beam_width(np.abs(a_s) ** 2)
+                    wi = self._beam_width(np.abs(a_i) ** 2)
+                    z = sim.z
+                self.eta_plot.set_data(self.canvas.z_history,
+                                       self.canvas.eta_history)
+                eta_pct = eta * 100.0
+                if eta_pct < 0.01:
+                    eta_text = "%.4f" % eta_pct
+                elif eta_pct < 1.0:
+                    eta_text = "%.3f" % eta_pct
+                else:
+                    eta_text = "%.1f" % eta_pct
+                self.readout_label.setText(
+                    "四波混频 · η %s%% · MR 漂移 %.1e · 束宽 %.2f/%.2f/%.2f · z %.2f"
+                    % (eta_text, mr, wp, ws, wi, z)
+                )
+                return
             if self.canvas.space_process.startswith("三场差频"):
                 sim = self.canvas.dfg_coupled
                 if sim is None:

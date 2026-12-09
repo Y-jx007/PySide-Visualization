@@ -398,6 +398,36 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertEqual(self.window.coupled_box.title(), "三场差频")
         self.assertEqual(self.window.canvas.space_view, "泵浦")
 
+    def test_fwm_process_has_pump_signal_idler(self):
+        self.window.space_process_combo.setCurrentText("四波混频")
+        self.assertIsNotNone(self.window.canvas.fwm_coupled)
+        self.assertEqual(len(self.window.canvas.fwm_coupled.fields), 3)
+        self.assertEqual(float(np.max(np.abs(
+            self.window.canvas.fwm_coupled.to_numpy(2)))), 0.0)
+        views = [self.window.view_combo.itemText(i)
+                 for i in range(self.window.view_combo.count())]
+        self.assertIn("闲频", views)
+        self.assertEqual(self.window.coupled_box.title(), "四波混频")
+        self.assertFalse(self.window.dfg_signal_slider.isHidden())
+
+    def test_fwm_eta_is_idler_over_initial_pump(self):
+        self.window.space_process_combo.setCurrentText("四波混频")
+        self.window.canvas.fwm_coupled.step(5)
+        self.window.canvas.render_frame()
+        self.window.update_readout()
+        idler = self.window.canvas.fwm_coupled.to_numpy(2)
+        eta = float(np.sum(np.abs(idler) ** 2)) / self.window.canvas.fwm_p0
+        self.assertAlmostEqual(self.window.canvas.fwm_metrics()[0], eta,
+                               places=12)
+        self.assertIn("四波混频", self.window.readout_label.text())
+
+    def test_dfg_to_fwm_does_not_leak_views(self):
+        self.window.space_process_combo.setCurrentText("三场差频")
+        self.window.space_process_combo.setCurrentText("四波混频")
+        self.assertEqual(self.window.canvas.space_view, "泵浦")
+        self.assertEqual(self.window.coupled_box.title(), "四波混频")
+        self.assertTrue(self.window.sfg_amp2_slider.isHidden())
+
     def test_phase_view_shows_the_colour_legend(self):
         self.window.space_process_combo.setCurrentText("双场倍频")
         self.assertTrue(self.window.phase_strip.isHidden())

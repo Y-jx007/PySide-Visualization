@@ -54,11 +54,11 @@ class TestFWMConservation(unittest.TestCase):
         sim = fwm_system(n=64, extent=16.0, kappa=1.0, detune=2.0, dz=0.005,
                          width=2.0, gaussian=True,
                          amplitude_pump=0.9, amplitude_signal=0.05)
-        q_p2s = sim.total((1.0, 0.0, 2.0))
+        q_p2s = sim.total((1.0, 2.0, 0.0))
         q_si = sim.total((0.0, 1.0, -1.0))
         energy = sim.total((1.0, 1.0, 1.0))
         sim.step(100)
-        self.assertLess(abs(sim.total((1.0, 0.0, 2.0)) - q_p2s) / q_p2s,
+        self.assertLess(abs(sim.total((1.0, 2.0, 0.0)) - q_p2s) / q_p2s,
                         1e-9)
         self.assertLess(abs(sim.total((0.0, 1.0, -1.0)) - q_si) / abs(q_si),
                         1e-9)
