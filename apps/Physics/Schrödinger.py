@@ -445,6 +445,7 @@ class TaichiCanvas(QOpenGLWidget):
         self.texture_id = None
         self._texture_allocated = False
         self._texture_dirty = True
+        self._ssfm_texture = None
         self.method = "rk4"
         self.bc = DIRICHLET
         self.ssfm = None
@@ -504,6 +505,7 @@ class TaichiCanvas(QOpenGLWidget):
                 zero_dirichlet_walls()
         self.method = method
         self.bc = bc
+        self._ssfm_texture = None
         self.substeps = 1
         self.substeps_capped = False
 
@@ -527,10 +529,16 @@ class TaichiCanvas(QOpenGLWidget):
             self._ssfm_frames += 1
             if self._ssfm_frames % 16 == 0:
                 self.ssfm.renormalize()
-            psi.from_numpy(self.ssfm.psi_components())
+            self._ssfm_texture = self.ssfm.rgba_texture(
+                self.show_potential, hue_lut.to_numpy())
+            if self._ssfm_texture is None:
+                # NumPy fallback: keep the old Taichi visualization path.
+                psi.from_numpy(self.ssfm.psi_components())
+                visualize(1 if self.show_potential else 0)
             self.substeps = 1
             self.substeps_capped = False
         else:
+            self._ssfm_texture = None
             bc = BC_CODES[self.bc]
             dt = float(simulation_params[None].time_step)
             m, capped = rk4_substep_plan(dt, self._potential_absmax)
@@ -539,7 +547,7 @@ class TaichiCanvas(QOpenGLWidget):
             sub_dt = dt / m
             for _ in range(steps * m):
                 update_psi(bc, sub_dt)
-        visualize(1 if self.show_potential else 0)
+            visualize(1 if self.show_potential else 0)
         self._texture_dirty = True
         self.update()
 
@@ -549,7 +557,11 @@ class TaichiCanvas(QOpenGLWidget):
         if visible == self.show_potential:
             return
         self.show_potential = visible
-        visualize(1 if visible else 0)
+        if self.method == "ssfm" and self.ssfm is not None:
+            self._ssfm_texture = self.ssfm.rgba_texture(
+                self.show_potential, hue_lut.to_numpy())
+        else:
+            visualize(1 if visible else 0)
         self._texture_dirty = True
         self.update()
 
@@ -568,7 +580,10 @@ class TaichiCanvas(QOpenGLWidget):
         if self.texture_id is None:
             return
         if self._texture_dirty:
-            packed = np.ascontiguousarray(texture_output.to_numpy())
+            if self.method == "ssfm" and self._ssfm_texture is not None:
+                packed = self._ssfm_texture
+            else:
+                packed = np.ascontiguousarray(texture_output.to_numpy())
             data = packed.view(np.uint8).reshape(resolution[1], resolution[0], 4)
             glBindTexture(GL_TEXTURE_2D, self.texture_id)
             if not self._texture_allocated:
@@ -1061,6 +1076,8 @@ class MainWindow(QMainWindow):
     def _read_norm(self):
         """按离散方式选范数：RK4 的 Neumann 格点墙要用梯形权重。"""
         panel = self.control_panel
+        if panel.method == "ssfm" and self.canvas.ssfm is not None:
+            return self.canvas.ssfm.norm()
         if panel.method == "rk4" and panel.bc == NEUMANN:
             return compute_norm_trapezoid()
         return compute_norm()

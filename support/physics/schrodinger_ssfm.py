@@ -108,6 +108,8 @@ class SplitStepSchrodinger:
             self._psi = np.zeros((2 * self.nx, 2 * self.ny), dtype=np.complex128)
 
         self._potential = None
+        self._potential_torch = None
+        self._hue_torch = None
         self._half = None
         self._full = None
         self._disp = None
@@ -155,6 +157,40 @@ class SplitStepSchrodinger:
         return np.ascontiguousarray(
             np.stack((block.real, block.imag), axis=-1), dtype=np.float32)
 
+    def rgba_texture(self, show_potential, hue_lut):
+        """Render the SSFM frame on the GPU, returning one packed RGBA array.
+
+        This replaces the Torch-GPU → CPU → Taichi-GPU → CPU path used by
+        ``psi_components() + visualize()``.  The only device transfer left is
+        the final frame that OpenGL has to upload anyway.
+        """
+        if self._torch is None:
+            return None
+        torch = self._torch
+        block = self._psi[:self.nx, :self.ny].to(torch.complex64)
+        mag = torch.abs(block)
+        phase = torch.angle(block)
+        lut_size = int(hue_lut.shape[0])
+        if self._hue_torch is None or self._hue_torch.shape[0] != lut_size:
+            self._hue_torch = torch.as_tensor(
+                np.ascontiguousarray(hue_lut, dtype=np.float32),
+                device=self._device)
+        hue = phase / (2.0 * np.pi)
+        idx = (hue * lut_size).to(torch.int64) % lut_size
+        rgb = self._hue_torch[idx]
+        color = 1.5 * mag.unsqueeze(-1) * rgb
+        if show_potential and self._potential_torch is not None:
+            color = color + 0.25 * torch.abs(
+                self._potential_torch).unsqueeze(-1)
+        color = torch.clamp(color, 0.0, 1.0) * 255.0
+        r = color[..., 0].to(torch.int64)
+        g = color[..., 1].to(torch.int64)
+        b = color[..., 2].to(torch.int64)
+        packed = r | (g << 8) | (b << 16) | (255 << 24)
+        # Taichi's texture is (y, x); OpenGL expects image row order.
+        packed = packed.permute(1, 0).contiguous().cpu().numpy()
+        return np.ascontiguousarray(packed, dtype=np.uint32)
+
     def norm(self):
         """∫|ψ|² 的格点和，按 ny² 归一，与应用的显示口径一致。"""
         block = self._psi[:self.nx, :self.ny]
@@ -199,6 +235,7 @@ class SplitStepSchrodinger:
         """写入物理区域上的 V；None 表示自由场。"""
         if potential is None:
             self._potential = None
+            self._potential_torch = None
             self._half = None
             self._full = None
             return
@@ -206,6 +243,9 @@ class SplitStepSchrodinger:
         if values.shape != (self.nx, self.ny):
             raise ValueError(f"V 形状应为 {(self.nx, self.ny)}，得到 {values.shape}")
         self._potential = np.ascontiguousarray(values)
+        self._potential_torch = (
+            None if self._torch is None
+            else self._torch.as_tensor(self._potential, device=self._device))
         self._build_half_step()
 
     def set_dt(self, dt):
