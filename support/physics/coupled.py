@@ -1,10 +1,20 @@
 # -*- coding: utf-8 -*-
-"""Multi-field coupled NLSE: the 2-D generalization of the SHG equations.
+"""Multi-field coupled NLSE: SHG and non-degenerate SFG in 2-D.
 
-For the fundamental A1 and the harmonic A2 (both (n, n) complex arrays):
+SHG (fundamental A1, harmonic A2):
 
     dA1/dz = i D1 lap(A1) + i kappa A2 A1* e^{-i dk z}
     dA2/dz = i D2 lap(A2) + i (kappa/2) A1^2 e^{+i dk z}
+
+SFG (inputs A1, A2 at w1, w2; output A3 at w3 = w1 + w2):
+
+    dA1/dz = i D1 lap(A1) + i kappa A3 A2* e^{-i dk z}
+    dA2/dz = i D2 lap(A2) + i kappa A3 A1* e^{-i dk z}
+    dA3/dz = i D3 lap(A3) + i kappa A1 A2  e^{+i dk z}
+
+with dk = k3 - k1 - k2.  The SFG coefficients have no 1/2: the 1/2 in SHG
+is the degenerate-pump symmetry factor.  Photon-flux normalization gives
+P1+P3, P2+P3 and w1 P1 + w2 P2 + w3 P3 as the conserved quantities.
 
 D = 1/(2k) is the paraxial diffraction coefficient.  The coupling is integrated
 with RK4 at the four stage times (the e^{+-i dk z} factors are evaluated at
@@ -79,6 +89,43 @@ class SHGCoupling(Coupling):
         inverse = cmath.exp(1j * self.detune * z)
         out[self.i1] += 1j * self.kappa * a2 * ops.conj(a1) * phase
         out[self.i2] += 0.5j * self.kappa * a1 * a1 * inverse
+
+
+class SFGCoupling(Coupling):
+    """Non-degenerate sum-frequency generation, w3 = w1 + w2.
+
+        dA1/dz = i D1 lap(A1) + i kappa A3 A2* e^{-i dk z}
+        dA2/dz = i D2 lap(A2) + i kappa A3 A1* e^{-i dk z}
+        dA3/dz = i D3 lap(A3) + i kappa A1 A2  e^{+i dk z}
+
+    with dk = k3 - k1 - k2.  All three fields use photon-flux normalization,
+    so one SFG event removes one photon from each input and creates one at w3:
+
+        P1 + P3 = const,  P2 + P3 = const,
+        w1 P1 + w2 P2 + w3 P3 = const.
+
+    There is deliberately no 1/2 here: A1 and A2 are distinct fields.  The
+    1/2 in SHGCoupling is the degenerate-pump symmetry factor and must not be
+    copied into this three-wave process.
+    """
+
+    def __init__(self, i1=0, i2=1, i3=2, kappa=1.0, detune=0.0):
+        self.i1 = int(i1)
+        self.i2 = int(i2)
+        self.i3 = int(i3)
+        self.indices = (self.i1, self.i2, self.i3)
+        self.kappa = float(kappa)
+        self.detune = float(detune)
+
+    def accumulate(self, arrays, z, out, ops):
+        a1 = arrays[self.i1]
+        a2 = arrays[self.i2]
+        a3 = arrays[self.i3]
+        phase = cmath.exp(-1j * self.detune * z)
+        inverse = cmath.exp(1j * self.detune * z)
+        out[self.i1] += 1j * self.kappa * a3 * ops.conj(a2) * phase
+        out[self.i2] += 1j * self.kappa * a3 * ops.conj(a1) * phase
+        out[self.i3] += 1j * self.kappa * a1 * a2 * inverse
 
 
 class CoupledNLSE:
@@ -266,5 +313,28 @@ def shg_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
         [Field(psi1, k2, coef1, "fundamental"),
          Field(psi2, k2, coef2, "second_harmonic")],
         [SHGCoupling(0, 1, kappa=kappa, detune=detune)],
+        dz=dz,
+    )
+
+
+def sfg_system(n=128, extent=16.0, kappa=1.0, detune=0.0, dz=0.01,
+               coef1=0.5, coef2=0.5, coef3=0.25,
+               amplitude1=1.0, amplitude2=1.0, width=1.6, gaussian=False):
+    """Two pump fields A1, A2 and an initially empty sum-frequency field A3."""
+    x, k2 = grid(n, extent)
+    if gaussian:
+        X, Y = np.meshgrid(x, x, indexing="xy")
+        shape = np.exp(-(X ** 2 + Y ** 2) / (2.0 * width ** 2))
+        psi1 = amplitude1 * shape
+        psi2 = amplitude2 * shape
+    else:
+        psi1 = np.full((int(n), int(n)), complex(amplitude1))
+        psi2 = np.full((int(n), int(n)), complex(amplitude2))
+    psi3 = np.zeros_like(psi1)
+    return CoupledNLSE(
+        [Field(psi1.astype(np.complex128), k2, coef1, "A1"),
+         Field(psi2.astype(np.complex128), k2, coef2, "A2"),
+         Field(psi3.astype(np.complex128), k2, coef3, "A3")],
+        [SFGCoupling(0, 1, 2, kappa=kappa, detune=detune)],
         dz=dz,
     )
