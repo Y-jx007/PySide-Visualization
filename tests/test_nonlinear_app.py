@@ -319,6 +319,14 @@ class TestNonlinearWindow(unittest.TestCase):
         self.assertEqual(float(np.max(np.abs(
             self.window.canvas.sfg_coupled.to_numpy(2)))), 0.0)
 
+    def test_sfg_a3_phase_is_masked_when_empty(self):
+        self.window.space_process_combo.setCurrentText("三场和频")
+        self.window.view_combo.setCurrentText("相位 A₃")
+        self.window.canvas.render_frame()
+        colour = self.window.canvas.image().pixelColor(320, 320)
+        self.assertLess(colour.red() + colour.green() + colour.blue(), 10)
+        self.assertFalse(hasattr(self.window, "shared_scale_check"))
+
     def test_sfg_switch_back_does_not_leak_view(self):
         self.window.space_process_combo.setCurrentText("三场和频")
         self.window.canvas.sfg_coupled.step(3)
