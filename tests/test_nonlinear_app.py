@@ -454,9 +454,16 @@ class TestNonlinearWindow(unittest.TestCase):
     def test_fwm_runaway_pauses_instead_of_freezing(self):
         self.window.space_process_combo.setCurrentText("四波混频")
         self.window.canvas.fwm_coupled.max_abs = 0.5
+        z = self.window.canvas.fwm_coupled.z
         self.window.tick()
         self.assertTrue(self.window.paused)
         self.assertIn("数值发散", self.window.readout_label.text())
+        self.assertGreaterEqual(self.window.canvas.fwm_coupled.z, z)
+        # Continuing halves dz and clears the divergence latch.
+        self.window.canvas.fwm_coupled.max_abs = 20.0
+        self.window.toggle_pause()
+        self.assertFalse(self.window.paused)
+        self.assertFalse(self.window.canvas.fwm_coupled.diverged)
 
     def test_phase_view_shows_the_colour_legend(self):
         self.window.space_process_combo.setCurrentText("双场倍频")

@@ -952,7 +952,7 @@ class OpticsCanvas(ArrayCanvas):
                 [FWMCoupling(0, 1, 2, kappa=kappa, detune=detune,
                              gamma=kappa, gamma_p=gamma_p,
                              gamma_s=gamma_s, gamma_i=gamma_i)],
-                dz=0.002, max_abs=20.0,
+                dz=0.002, max_abs=100.0,
             )
             if self.torch_ok:
                 try:
@@ -970,7 +970,7 @@ class OpticsCanvas(ArrayCanvas):
             sim.z = 0.0
             sim.steps = 0
             sim.dz = 0.002
-            sim.max_abs = 20.0
+            sim.max_abs = 100.0
             sim.diverged = False
             sim.couplings[0].gamma_p = float(
                 kappa if gamma_p is None else gamma_p)
@@ -2513,6 +2513,15 @@ class MainWindow(LabWindow):
     def toggle_pause(self):
         if self.mode == "调频":
             return
+        if (self.paused
+                and self.canvas.space_process.startswith("四波")
+                and self.canvas.fwm_coupled is not None
+                and self.canvas.fwm_coupled.diverged):
+            sim = self.canvas.fwm_coupled
+            sim.dz = max(0.00025, sim.dz * 0.5)
+            sim.diverged = False
+            self.readout_label.setText(
+                "四波混频 · 继续，步长减半为 %.4f" % sim.dz)
         self.paused = not self.paused
         self.pause_button.setText("继续" if self.paused else "暂停")
 
@@ -2529,7 +2538,7 @@ class MainWindow(LabWindow):
                     self.paused = True
                     self.pause_button.setText("继续")
                     self.readout_label.setText(
-                        "四波混频 · 数值发散，已暂停；降低 κ/γ、增大 Δk 或重置"
+                        "四波混频 · 数值发散，已回退上一帧；点继续会用半步长"
                     )
                     return
             elif self.space_process_combo.currentText().startswith("三场差频"):

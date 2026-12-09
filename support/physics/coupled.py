@@ -387,12 +387,25 @@ class CoupledNLSE:
     def step(self, count=1):
         h = self.dz
         for _ in range(int(count)):
+            if self.max_abs is not None:
+                saved = [(f.psi.clone() if hasattr(f.psi, "detach")
+                          else f.psi.copy()) for f in self.fields]
+                saved_z, saved_steps = self.z, self.steps
+            else:
+                saved = None
             self._diffract(0.5 * h)
             self._couple(h)
             self._diffract(0.5 * h)
             self.z += h
             self.steps += 1
-            self._check_finite()
+            try:
+                self._check_finite()
+            except NumericalDivergence:
+                if saved is not None:
+                    for f, old in zip(self.fields, saved):
+                        f.psi = old
+                    self.z, self.steps = saved_z, saved_steps
+                raise
         return [f.psi for f in self.fields]
 
     def _check_finite(self):

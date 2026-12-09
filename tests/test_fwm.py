@@ -147,6 +147,9 @@ class TestFWMRunawayGuard(unittest.TestCase):
         with self.assertRaises(NumericalDivergence):
             sim.step(300)
         self.assertTrue(sim.diverged)
+        # The failing step is rolled back, leaving finite fields.
+        self.assertTrue(np.isfinite(sim.to_numpy(0)).all())
+        self.assertLess(sim.steps, 300)
 
 
 class TestFWMBackend(unittest.TestCase):
